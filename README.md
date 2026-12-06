@@ -5,7 +5,7 @@ This repository contains the game source code, the engine's own assets and the b
 Game content (cars, levels, sounds, music) is not included: Free-Volt runs on top of an
 existing Re-Volt-compatible data installation.
 
-### Download the latest version from the [Releases](https://github.com/BirdSentinel/freevoltdraft/releases) page!
+### Download the latest version from the [Releases](https://github.com/BirdSentinel/freevolt/releases) page!
 
 ## Features
 - Unlocked FPS
