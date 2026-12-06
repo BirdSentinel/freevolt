@@ -1,0 +1,114 @@
+#version 450
+// Luma-based edge anti-aliasing applied to the resolved frame before
+// presentation. The source sampler is bilinear with clamped addressing so
+// fractional offsets blend neighbouring texels across a detected edge.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D source;
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D target;
+layout(push_constant) uniform Params {
+    vec2 texel; // One over the frame size in pixels.
+    ivec2 size;
+} params;
+
+const float EDGE_THRESHOLD_MIN = 0.0312;
+const float EDGE_THRESHOLD_MAX = 0.125;
+const float SUBPIXEL_QUALITY = 0.75;
+const int SEARCH_STEPS = 12;
+const float SEARCH_STRIDE[SEARCH_STEPS] = float[](1.0, 1.0, 1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0, 2.0, 4.0, 8.0);
+
+float luma(vec3 colour) {
+    return dot(colour, vec3(0.299, 0.587, 0.114));
+}
+float lumaAt(vec2 uv) {
+    return luma(textureLod(source, uv, 0.0).rgb);
+}
+float lumaAt(vec2 uv, vec2 offset) {
+    return lumaAt(uv + offset * params.texel);
+}
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, params.size)))
+        return;
+    const vec2 uv = (vec2(pixel) + 0.5) * params.texel;
+    const vec4 centre = textureLod(source, uv, 0.0);
+    const float m = luma(centre.rgb);
+    const float n = lumaAt(uv, vec2(0, -1)), s = lumaAt(uv, vec2(0, 1));
+    const float e = lumaAt(uv, vec2(1, 0)), w = lumaAt(uv, vec2(-1, 0));
+    const float highest = max(m, max(max(n, s), max(e, w)));
+    const float lowest = min(m, min(min(n, s), min(e, w)));
+    const float range = highest - lowest;
+    if (range < max(EDGE_THRESHOLD_MIN, highest * EDGE_THRESHOLD_MAX)) {
+        imageStore(target, pixel, centre);
+        return;
+    }
+    const float nw = lumaAt(uv, vec2(-1, -1)), ne = lumaAt(uv, vec2(1, -1));
+    const float sw = lumaAt(uv, vec2(-1, 1)), se = lumaAt(uv, vec2(1, 1));
+    // A horizontal edge changes brightness vertically, and vice versa.
+    const float edgeH = abs(-2.0 * w + nw + sw) + 2.0 * abs(-2.0 * m + n + s) + abs(-2.0 * e + ne + se);
+    const float edgeV = abs(-2.0 * n + nw + ne) + 2.0 * abs(-2.0 * m + w + e) + abs(-2.0 * s + sw + se);
+    const bool horizontal = edgeH >= edgeV;
+
+    const float before = horizontal ? n : w, after = horizontal ? s : e;
+    const float gradientBefore = before - m, gradientAfter = after - m;
+    const bool steepBefore = abs(gradientBefore) >= abs(gradientAfter);
+    const float gradientScaled = 0.25 * max(abs(gradientBefore), abs(gradientAfter));
+    float stepLength = horizontal ? params.texel.y : params.texel.x;
+    float localAverage;
+    if (steepBefore) {
+        stepLength = -stepLength;
+        localAverage = 0.5 * (before + m);
+    } else
+        localAverage = 0.5 * (after + m);
+
+    // Walk along the edge, half a pixel towards the neighbour across it.
+    vec2 edgeUv = uv;
+    if (horizontal)
+        edgeUv.y += stepLength * 0.5;
+    else
+        edgeUv.x += stepLength * 0.5;
+    const vec2 along = horizontal ? vec2(params.texel.x, 0.0) : vec2(0.0, params.texel.y);
+    vec2 uv1 = edgeUv - along, uv2 = edgeUv + along;
+    float end1 = lumaAt(uv1) - localAverage, end2 = lumaAt(uv2) - localAverage;
+    bool reached1 = abs(end1) >= gradientScaled, reached2 = abs(end2) >= gradientScaled;
+    if (!reached1)
+        uv1 -= along;
+    if (!reached2)
+        uv2 += along;
+    for (int i = 1; i < SEARCH_STEPS && !(reached1 && reached2); ++i) {
+        if (!reached1) {
+            end1 = lumaAt(uv1) - localAverage;
+            reached1 = abs(end1) >= gradientScaled;
+            if (!reached1)
+                uv1 -= along * SEARCH_STRIDE[i];
+        }
+        if (!reached2) {
+            end2 = lumaAt(uv2) - localAverage;
+            reached2 = abs(end2) >= gradientScaled;
+            if (!reached2)
+                uv2 += along * SEARCH_STRIDE[i];
+        }
+    }
+    const float distance1 = horizontal ? uv.x - uv1.x : uv.y - uv1.y;
+    const float distance2 = horizontal ? uv2.x - uv.x : uv2.y - uv.y;
+    const bool nearer1 = distance1 < distance2;
+    const float nearest = min(distance1, distance2);
+    const float edgeLength = distance1 + distance2;
+    // Only blend when the nearer edge end agrees with the centre's side.
+    const bool centreDarker = m < localAverage;
+    const bool consistent = ((nearer1 ? end1 : end2) < 0.0) != centreDarker;
+    float offset = consistent && edgeLength > 0.0 ? 0.5 - nearest / edgeLength : 0.0;
+
+    // Sub-pixel aliasing: thin features smaller than one pixel.
+    const float average = (2.0 * (n + s + e + w) + nw + ne + sw + se) / 12.0;
+    const float subpixel = clamp(abs(average - m) / range, 0.0, 1.0);
+    const float smoothed = (-2.0 * subpixel + 3.0) * subpixel * subpixel;
+    offset = max(offset, smoothed * smoothed * SUBPIXEL_QUALITY);
+
+    vec2 finalUv = uv;
+    if (horizontal)
+        finalUv.y += offset * stepLength;
+    else
+        finalUv.x += offset * stepLength;
+    imageStore(target, pixel, vec4(textureLod(source, finalUv, 0.0).rgb, centre.a));
+}

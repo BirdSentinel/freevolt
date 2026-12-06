@@ -1,0 +1,11 @@
+/build/
+/game/
+/x64/
+/logs/
+/freevolt.exe
+/freevolt.pdb
+/freevolt.ilk
+/freevolt.log
+/SDL3.dll
+/third_party/GameNetworkingSockets/
+/third_party/protobuf/

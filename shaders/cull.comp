@@ -1,0 +1,42 @@
+#version 450
+layout(local_size_x=64) in;
+struct Record { uvec4 range; vec4 centre; vec4 extent; };
+struct Camera { vec4 rowX; vec4 rowY; vec4 rowZ; vec4 projection; vec4 fogParams; };
+struct Command { uint count; uint instances; uint first; int vertex; uint instance; };
+layout(std430,binding=0) readonly buffer Records { Record records[]; };
+struct Draw { uvec4 indices; vec4 alpha; };
+layout(std430,binding=1) writeonly buffer Draws { Draw draws[]; };
+layout(std430,binding=2) buffer Commands { Command commands[]; };
+layout(std430,binding=3) readonly buffer Cameras { Camera cameras[]; };
+layout(std430,binding=4) readonly buffer Packets { uvec2 packets[]; };
+layout(std430,binding=5) readonly buffer Inputs { Draw inputs[]; };
+layout(push_constant) uniform Parameters { vec2 size; uint count; } params;
+bool outside(vec4 plane,Record record) {
+    // Conservative AABB test in world coordinates. No CPU readback and no
+    // temporal occlusion assumption: newly visible geometry appears immediately.
+    return dot(plane,vec4(record.centre.xyz,1))+dot(abs(plane.xyz),record.extent.xyz)<0;
+}
+void emitDraw(uint i,Draw inputDraw){
+    draws[i]=inputDraw;
+    uvec4 draw=inputDraw.indices;if(draw.w==0)return;
+    Record record=records[draw.w];
+    bool visible=true;
+    if(record.centre.w!=0&&draw.y==0){
+        Camera c=cameras[draw.x];
+        // Homogeneous side/near planes, using the very same scaled camera as
+        // legacy.vert. Deliberately omit far-plane culling (infinite projection).
+        vec4 x=c.rowX+c.projection.x*c.rowZ;
+        vec4 y=c.rowY+c.projection.y*c.rowZ;
+        vec4 nearPlane=c.projection.z*c.rowZ;nearPlane.w-=c.projection.w;
+        visible=!(outside(x,record)||outside(params.size.x*c.rowZ-x,record)||
+                  outside(y,record)||outside(params.size.y*c.rowZ-y,record)||outside(nearPlane,record));
+    }
+    commands[i]=Command(record.range.x,visible?1u:0u,record.range.y,int(record.range.z),i);
+}
+void main(){
+    uint i=gl_GlobalInvocationID.x;if(i>=params.count)return;
+    Draw inputDraw=inputs[i];uint first=floatBitsToUint(inputDraw.alpha.z),packet=floatBitsToUint(inputDraw.alpha.w);
+    if(packet==0){emitDraw(first,inputDraw);return;}
+    uint count=packets[packet].x,canvasFlag=inputDraw.indices.z&0x04000000u;
+    for(uint n=0;n<count;++n){uvec2 item=packets[packet+1+n];inputDraw.indices.zw=item.yx;inputDraw.indices.z|=canvasFlag;emitDraw(first+n,inputDraw);}
+}
