@@ -33,6 +33,7 @@ bool battleRoom();
 unsigned gameMode();
 bool stuntRoom();
 bool championshipRoom();
+bool boatRoom();
 bool championshipInProgress();
 void prepareRaceTransition();
 void selectMode(unsigned mode, unsigned cup = 1);

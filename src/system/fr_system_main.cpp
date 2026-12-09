@@ -366,10 +366,10 @@ int main(int argc, char** argv) {
             };
             for (int car = 0; car < NCarTypes; ++car)
                 if (CarInfo[car].Selectable) {
-                    append(240, "A", "Select Car");
+                    append(240, "A", "Select Vehicle");
                     append(120, "A", "Select Track");
-                    append(120, "B", "Select Car");
-                    append(30, "RIGHT", "Select Car");
+                    append(120, "B", "Select Vehicle");
+                    append(30, "RIGHT", "Select Vehicle");
                 }
             testFrames = tick;
         }

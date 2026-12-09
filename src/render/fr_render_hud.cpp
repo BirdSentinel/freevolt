@@ -44,6 +44,7 @@
 #include "ui/fr_ui_title_screen.h"
 #include "ui/fr_ui_state_engine.h"
 #include "ui/fr_ui_waiting_room.h"
+#include "race/fr_race_boat.h"
 
 // globals
 
@@ -923,6 +924,32 @@ void DrawControlPanel(void) {
         if (PLR_LocalPlayer->PickupNum) {
             pickup = PLR_LocalPlayer->PickupType;
             col = 0;
+        } else if (PLR_LocalPlayer->PickupCycleSpeed && FrBoatRacingActive()) {
+            // Boat Racing never hands out oil slicks or chrome balls, so the
+            // roulette leaves them out too. The spin is re-spread over the
+            // remaining icons so that it still stops on the rolled pickup.
+            static const long boatPickups[] = {
+                PICKUP_TYPE_SHOCKWAVE, PICKUP_TYPE_FIREWORK, PICKUP_TYPE_FIREWORKPACK,
+                PICKUP_TYPE_PUTTYBOMB, PICKUP_TYPE_WATERBOMB, PICKUP_TYPE_ELECTROPULSE,
+                PICKUP_TYPE_TURBO,     PICKUP_TYPE_CLONE,    PICKUP_TYPE_GLOBAL,
+            };
+            const long count = sizeof(boatPickups) / sizeof(boatPickups[0]);
+            const long dest = NearestInt(PLR_LocalPlayer->PickupCycleDest);
+            long destSlot = 0;
+            for (long i = 0; i < count; ++i)
+                if (boatPickups[i] == dest)
+                    destSlot = i;
+            float ahead = PLR_LocalPlayer->PickupCycleType - (float)dest;
+            ahead = fmodf(ahead, (float)PICKUP_NTYPES);
+            if (ahead < 0)
+                ahead += (float)PICKUP_NTYPES;
+            float slot = fmodf((float)destSlot + ahead * (float)count / (float)PICKUP_NTYPES, (float)count);
+            const long index = (long)slot;
+            pickup = boatPickups[index % count];
+            pickup2 = boatPickups[(index + 1) % count];
+
+            FTOL((slot - (float)index) * Real(0x80), col);
+            col |= (col << 8) | (col << 16);
         } else if (PLR_LocalPlayer->PickupCycleSpeed) {
             pickup = (long)PLR_LocalPlayer->PickupCycleType;
             pickup2 = (pickup + 1) % PICKUP_NTYPES;

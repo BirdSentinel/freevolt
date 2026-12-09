@@ -33,5 +33,6 @@ extern void MOV_RepositionCar(OBJECT* obj);
 extern void MOV_MoveTrain(OBJECT* obj);
 extern void MOV_MoveReplayCar(OBJECT* obj);
 extern void MOV_MoveUFO(OBJECT* obj);
+extern void MOV_MoveBoatCar(OBJECT* carObj);
 
 #endif // FR_PHYSICS_MOTION_H

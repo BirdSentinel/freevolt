@@ -74,6 +74,7 @@ typedef enum TrackTypeEnum {
     TRACK_TYPE_TRAINING,
     TRACK_TYPE_USER,
     TRACK_TYPE_FRONTEND,
+    TRACK_TYPE_BOAT, // Boat Racing track (.inf "GAMETYPE 5")
 
     TRACK_NTYPES
 } TRACK_TYPE;

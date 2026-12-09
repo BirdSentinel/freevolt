@@ -1,4 +1,5 @@
 #include "vehicle/fr_vehicle_skins.h"
+#include "race/fr_race_boat_runtime.h"
 //-----------------------------------------------------------------------------
 // File: fr_vehicle_car.cpp
 //
@@ -397,7 +398,7 @@ int NextValidCarType(int iCurrType) // this was originally named NextValidCarID(
 
     // Check all higher car types
     for (carType = iCurrType + 1; carType < NCarTypes; carType++) {
-        if (CarInfo[carType].Selectable && !CarInfo[carType].Moved) {
+        if (CarInfo[carType].Selectable && !CarInfo[carType].Moved && FrCarMatchesRaceKind(carType)) {
             {
                 return carType;
             }
@@ -405,7 +406,7 @@ int NextValidCarType(int iCurrType) // this was originally named NextValidCarID(
     }
     // Check lower car types
     for (carType = 0; carType < iCurrType; carType++) {
-        if (CarInfo[carType].Selectable && !CarInfo[carType].Moved) {
+        if (CarInfo[carType].Selectable && !CarInfo[carType].Moved && FrCarMatchesRaceKind(carType)) {
             {
                 return carType;
             }
@@ -420,7 +421,7 @@ int PrevValidCarType(int iCurrType) {
 
     // Check all lower car types
     for (carType = iCurrType - 1; carType >= 0; carType--) {
-        if (CarInfo[carType].Selectable && !CarInfo[carType].Moved) {
+        if (CarInfo[carType].Selectable && !CarInfo[carType].Moved && FrCarMatchesRaceKind(carType)) {
             {
                 return carType;
             }
@@ -428,7 +429,7 @@ int PrevValidCarType(int iCurrType) {
     }
     // Check higher car types
     for (carType = NCarTypes - 1; carType > iCurrType; carType--) {
-        if (CarInfo[carType].Selectable && !CarInfo[carType].Moved) {
+        if (CarInfo[carType].Selectable && !CarInfo[carType].Moved && FrCarMatchesRaceKind(carType)) {
             {
                 return carType;
             }
@@ -630,6 +631,25 @@ void SetupCar(struct PlayerStruct* player, int carType) {
         SetPlayerToSnail(car);
     }
 
+    // Boats float and only move in water. The running gear is removed so the
+    // suspension cannot bounce off the bed of shallow water, and the hull
+    // slides on land.
+    FrResetBoatState(car);
+    if (FrIsBoatCar(carType)) {
+        for (ii = 0; ii < CAR_NWHEELS; ii++) {
+            SetWheelNotPowered(&car->Wheel[ii]);
+            SetWheelNotTurnable(&car->Wheel[ii]);
+            SetWheelNotPresent(&car->Wheel[ii]);
+        }
+        car->Body->Centre.Grip = MulScalar(car->Body->Centre.Grip, FR_BOAT_LAND_GRIP);
+        car->Body->Centre.StaticFriction = MulScalar(car->Body->Centre.StaticFriction, FR_BOAT_LAND_GRIP);
+        car->Body->Centre.KineticFriction = MulScalar(car->Body->Centre.KineticFriction, FR_BOAT_LAND_GRIP);
+        // Damp rolling and pitching on the water.
+        if (car->Body->AngResMod < Real(40))
+            car->Body->AngResMod = Real(40);
+    }
+    FrApplyBoatMoveHandler(player);
+
     // Setup ghost car cloth
     GhostCarInitCloth(car);
 
@@ -694,6 +714,7 @@ void FreeCar(struct PlayerStruct* player) {
         g_SoundEngine.ReturnInstance(car->pSourceMix);
         car->pSourceMix = NULL;
     }
+    FrReleaseBoatSound(car);
     //$END_ADDITION
 #endif // !OLD_AUDIO
 }

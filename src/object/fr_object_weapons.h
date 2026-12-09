@@ -104,6 +104,7 @@ enum { // Define types of environment mapping
 
 #define WATERBOMB_RADIUS TO_LENGTH(Real(45.0f))
 #define WATERBOMB_MAX_AGE TO_TIME(Real(30.0f))
+#define WATERBOMB_MAX_WATER_TIME TO_TIME(Real(1.5f)) // floating time before bursting
 #define WATERBOMB_BANG_VAR Real(2000.0f)
 #define WATERBOMB_BANG_MIN Real(500.0f)
 
@@ -198,6 +199,7 @@ typedef struct {
 
 typedef struct {
     REAL Age, BangTol, ScalarHoriz, ScalarVert;
+    REAL WaterTime; // time spent floating on water
 } WATERBOMB_OBJ;
 
 typedef struct {

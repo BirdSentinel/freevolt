@@ -5,6 +5,7 @@
 #include <algorithm>
 #include "system/fr_system_engine_headers.h"
 #include "race/fr_race_offline_modes.h"
+#include "race/fr_race_boat.h"
 #include "race/fr_race_progression.h"
 #include "ui/fr_ui_menu_text.h"
 #include "ui/fr_ui_title_screen.h"
@@ -16,7 +17,8 @@
 COfflineModeStateEngine g_OfflineModeStateEngine;
 COfflineCupStateEngine g_OfflineCupStateEngine;
 static const long modes[] = {GAMETYPE_SINGLE, GAMETYPE_CHAMPIONSHIP, GAMETYPE_TRIAL,
-                             GAMETYPE_PRACTICE, GAMETYPE_TRAINING, GAMETYPE_CLOCKWORK};
+                             GAMETYPE_PRACTICE, GAMETYPE_TRAINING, GAMETYPE_CLOCKWORK,
+                             FR_MENU_MODE_BOAT};
 static std::vector<long> visibleModes, visibleCups;
 static void CreateModes(FrMenuHeader* h, MENU*) {
     const long labels[] = {TEXT_SINGLERACE, TEXT_CHAMPIONSHIP, TEXT_TIMETRIAL,
@@ -25,6 +27,9 @@ static void CreateModes(FrMenuHeader* h, MENU*) {
     for (int i=0; i<6; ++i) if (FrModeInstalled(modes[i]) &&
         (i!=5 || !FrStockContentComplete || FrTrainingCompleted() || Version==VERSION_DEV)) {
         visibleModes.push_back(modes[i]); h->AddMenuItem(labels[i]);
+    }
+    if (FrModeInstalled(FR_MENU_MODE_BOAT)) {
+        visibleModes.push_back(FR_MENU_MODE_BOAT); h->AddMenuItem(L"Boat Racing");
     }
 }
 static BOOL HandleModes(FrMenuHeader* h, DWORD input) {
@@ -37,11 +42,15 @@ static BOOL HandleModes(FrMenuHeader* h, DWORD input) {
         return TRUE;
     }
     if (input == MENU_INPUT_SELECT) {
-        GameSettings.GameType = visibleModes.at(h->activeMenu->CurrentItemIndex);
+        const long selected = visibleModes.at(h->activeMenu->CurrentItemIndex);
+        // Boat Racing is a single race restricted to boats and boat tracks.
+        FrBoatRacing = selected == FR_MENU_MODE_BOAT;
+        GameSettings.GameType = FrBoatRacing ? GAMETYPE_SINGLE : selected;
         GameSettings.RandomCars =
             FALSE;
+        // Random track picks from shipped race tracks only, never from boat tracks.
         GameSettings.RandomTrack =
-            (GameSettings.GameType == GAMETYPE_SINGLE || GameSettings.GameType == GAMETYPE_CLOCKWORK)
+            !FrBoatRacing && (GameSettings.GameType == GAMETYPE_SINGLE || GameSettings.GameType == GAMETYPE_CLOCKWORK)
                 ? gTitleScreenVars.RandomTrack
                 : FALSE;
         if (GameSettings.GameType == GAMETYPE_TRAINING) {
@@ -126,11 +135,11 @@ void drawSingleSetting(FrMenuHeader* h, MENU* m, FrMenuItem*, int row) {
         DrawMenuText(h->m_XPos,y,selected?MENU_TEXT_RGB_HILITE:MENU_TEXT_RGB_NORMAL,L"Continue",420);
         return;
     }
-    if(row==0) { label=L"Number of Cars"; swprintf(value,L"%ld",gTitleScreenVars.numberOfCars); }
+    if(row==0) { label=L"Number of Vehicles"; swprintf(value,L"%ld",gTitleScreenVars.numberOfCars); }
     else if(row==1) { label=L"Number of Laps"; swprintf(value,L"%ld",gTitleScreenVars.numberOfLaps); }
     else if(row==2) { label=L"Pickups"; wcscpy(value,gTitleScreenVars.pickUps?L"On":L"Off"); }
-    else if(row==3) { label=L"Bots use player car"; wcscpy(value,FrSingleSameCar?L"On":L"Off"); }
-    else { label=L"Bot car rating"; wcscpy(value,FrBotRatingLabel(FrSingleBotRating)); }
+    else if(row==3) { label=L"Bots use player vehicle"; wcscpy(value,FrSingleSameCar?L"On":L"Off"); }
+    else { label=L"Bot vehicle rating"; wcscpy(value,FrBotRatingLabel(FrSingleBotRating)); }
     DrawMenuText(h->m_XPos,y,selected?MENU_TEXT_RGB_HILITE:MENU_TEXT_RGB_NORMAL,label,255);
     DrawMenuTextWithArrows(selected,h->m_XPos+270,y,MENU_TEXT_RGB_NORMAL,value,210);
 }

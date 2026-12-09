@@ -11,6 +11,7 @@
 #include "system/fr_system_engine.h"
 #include "nav/fr_nav_dispatch.h"
 #include "nav/fr_nav_car_driver.h"
+#include "race/fr_race_boat.h"
 #include "math/fr_math_geometry.h"
 #include "race/fr_race_players.h"
 #include "nav/fr_nav_zones.h"
@@ -666,7 +667,12 @@ void CAI_CarHelper(FrPlayer* Player) {
         if (CAI_IsCarStuck(Player)) {
             Player->driverState.StuckCnt += TimeStep;
             if (Player->driverState.StuckCnt > gpCatchUpVars->flipCarTime) {
-                CAI_FlipCar(Player);
+                // A stranded boat cannot drive back to the water: put it back
+                // on the course instead of flipping it over.
+                if (FrIsBoatCar(Player->car.CarType))
+                    Player->controls.digital |= CTRL_REPOSITION;
+                else
+                    CAI_FlipCar(Player);
                 Player->driverState.StuckCnt = ZERO;
             }
         } else {
@@ -859,7 +865,9 @@ bool CAI_IsCarStuck(FrPlayer* Player) {
     if (car->Righting)
         return FALSE;
 
-    if (car->NWheelFloorContacts == 0) {
+    // A floating boat touching a bank is not stuck: the boat controller backs
+    // it off. Beached boats are handled by the repositioning check below.
+    if (car->NWheelFloorContacts == 0 && !(FrIsBoatCar(car->CarType) && car->InWater)) {
         if ((car->Body->NWorldContacts != 0) || (car->Body->NoContactTime < TO_TIME(Real(0.1))) ||
             (car->NWheelColls > 0)) {
             return TRUE;
@@ -1390,6 +1398,17 @@ void CAI_ProcessCall(FrPlayer* playerPointer) {
 
     // Find priority path
     CAI_ChooseRoute(playerPointer);
+
+    // Boats have their own controller: they float, so the wheel-contact
+    // states (in the air, landed, reverse correction...) do not apply.
+    if (FrIsBoatCar(playerPointer->car.CarType)) {
+        FrProcessBoatDriver(playerPointer);
+        CAI_ProcessWeapons(playerPointer);
+        playerPointer->driverState.dx = playerPointer->controls.dx;
+        playerPointer->driverState.dy = playerPointer->controls.dy;
+        playerPointer->driverState.digital = playerPointer->controls.digital;
+        return;
+    }
 
     // Get angle to racing line
     playerPointer->driverState.cosAngleToRacingLine = CAI_GetAngleToRacingLine(

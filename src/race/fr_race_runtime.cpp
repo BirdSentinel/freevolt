@@ -22,6 +22,7 @@
 #include "ui/fr_ui_scene_objects.h"
 #include "sound/fr_sound_audio.h"
 #include "system/fr_system_engine_headers.h"
+#include "race/fr_race_boat_runtime.h"
 #include "ui/fr_ui_text.h"
 #include "render/fr_render_hud.h"
 #include "race/fr_race_loop.h"
@@ -265,6 +266,7 @@ void FrLoadRace(FrontendScene& scene) {
         g_pMenuHeader->ClearMenuHeader();
     CAI_InitTimeStep();
     ClearSkids();
+    FrClearBoatWakes();
     InitJumpSparkOffsets();
     InitPickupArray();
     TotalStarNum = 0;
@@ -437,7 +439,11 @@ void FrUpdateRace() {
     RealTimeStep = TimeStep;
     Reset3dPolyList();
     ResetSemiList();
-    ResetMeshFxList();
+    // The objects that register mesh effects (water boxes, shockwaves, putty
+    // bombs) are not processed during an offline pause, so keep last frame's
+    // list: the effects stay visible, frozen in place.
+    if (!GameSettings.Paws || fr_online::active())
+        ResetMeshFxList();
     if ((!GameSettings.Paws || fr_online::active()) && fr_online::simulate() && !ReachedEndOfReplay) {
         UpdateDrum();
         ResetOilSlickList();
@@ -468,7 +474,15 @@ void FrUpdateRace() {
         ProcessSparks();
     updateTiming.mark(5);
     fr_online::afterRaceFrame();
-    BuildAllCarWorldMatrices();
+    {
+        // An offline pause freezes the vehicles' moving parts (spinners,
+        // propellers, ghost shimmer) along with the physics.
+        const auto step = TimeStep;
+        if (GameSettings.Paws && !fr_online::active())
+            TimeStep = 0;
+        BuildAllCarWorldMatrices();
+        TimeStep = step;
+    }
     ProcessLights();
     if (!GameSettings.Paws)
         ProcessTextureAnimations();
@@ -574,7 +588,7 @@ void FrDrawRace() {
     effectsTiming.mark(0);
     DrawSparks();
     effectsTiming.mark(1);
-    DrawTrails();
+    DrawTrails(); FrDrawBoatWakes();
     DrawDrum();
     if (GameSettings.GameType == GAMETYPE_PRACTICE && !FrPhotoActive())
         DrawPracticeStars();
@@ -682,7 +696,7 @@ void FrDrawBackdropRace() {
     DrawAllCarShadows();
     DrawSemiList();
     DrawSparks();
-    DrawTrails();
+    DrawTrails(); FrDrawBoatWakes();
     DrawDrum();
     FrFlushSceneTransparency();
 }
@@ -792,7 +806,7 @@ void FrSplitDrawViews() {
         timing.mark(3);
         FrDrawRouteGuide();
         Draw3dPolyList(); DrawSkidMarks(); DrawAllCarShadows(); DrawSemiList();
-        DrawSparks(); DrawTrails(); DrawDrum();
+        DrawSparks(); DrawTrails(); FrDrawBoatWakes(); DrawDrum();
         FrFlushSceneTransparency();
         timing.mark(4);
         FrSetUiRendering(1);

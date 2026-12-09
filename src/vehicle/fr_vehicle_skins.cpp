@@ -96,10 +96,21 @@ void FrCycleCarSkin(long car, int direction) {
     if (car < 0 || car >= long(skins.size()))
         return;
     auto& list = skins[car];
+    const int previous = list.selected;
     list.selected = (list.selected + direction + int(list.files.size())) % int(list.files.size());
+    // Reapplying reloads the texture from disk, so only do it on a real change.
+    if (list.selected == previous)
+        return;
     for (auto* player = PLR_PlayerHead; player; player = player->next)
         if (player->type == PLAYER_FRONTEND && player->car.CarType == car)
             FrApplyCarSkin(player, list.selected);
+}
+
+void FrSetSelectedCarSkin(long car, int skin) {
+    if (car < 0 || car >= long(skins.size()) || skins[car].files.empty())
+        return;
+    const int count = int(skins[car].files.size());
+    skins[car].selected = ((skin % count) + count) % count;
 }
 
 void FrSelectCarSkinPath(long car, const char* path) {

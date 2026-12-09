@@ -3,6 +3,7 @@
 #include "system/fr_system_content.h"
 #include "race/fr_race_split_screen.h"
 #include "network/fr_network_session.h"
+#include "race/fr_race_boat.h"
 #include "vehicle/fr_vehicle_options.h"
 #include "vehicle/fr_vehicle_skins.h"
 #include "ui/fr_ui_car_preview.h"
@@ -965,7 +966,7 @@ void DrawCarSelectMenu(FrMenuHeader* menuHeader, MENU* menu) {
             g_pFont->DrawText(452, skinTextY, MENU_COLOR_OPAQUE | MENU_COLOR_YELLOW, L">", skinTextAlignment);
         } else if (!localSelector) {
             g_pFont->DrawText(320, skinTextY, MENU_COLOR_OPAQUE | MENU_COLOR_WHITE,
-                             L"Select car to choose skin", skinTextAlignment);
+                             L"Select vehicle to choose skin", skinTextAlignment);
         }
     }
 
@@ -1089,8 +1090,11 @@ void FrDrawLocalCarSelector(FrMenuHeader* header, int player, int skin, long ski
     const auto oldState = header->m_State;
     const auto oldSkinMode = backdropSkinMode;
     const long car = gTitleScreenVars.PlayerData[player].iCarNum;
+    // Each split screen player shows their own skin. Swap the selection quietly:
+    // reapplying it to the frontend cars reloads their texture from disk on
+    // every frame, which tanks the frame rate.
     const int oldSkin = FrSelectedCarSkin(car);
-    FrCycleCarSkin(car, skin - oldSkin);
+    FrSetSelectedCarSkin(car, skin);
     header->m_XPos = Menu_CarSelect.XPos; header->m_YPos = Menu_CarSelect.YPos;
     header->m_State = static_cast<MENU_STATE>(-1);
     backdropSkinMode = skinMode;
@@ -1100,7 +1104,7 @@ void FrDrawLocalCarSelector(FrMenuHeader* header, int player, int skin, long ski
     DrawCarSelectMenu(header, &Menu_CarSelect);
     localSelector = FALSE;
     FrSwapLocalCarPreview(player);
-    FrCycleCarSkin(car, oldSkin - FrSelectedCarSkin(car));
+    FrSetSelectedCarSkin(car, oldSkin);
     backdropSkinMode = oldSkinMode;
     header->m_XPos = oldX; header->m_YPos = oldY; header->m_State = oldState;
 }
@@ -1149,7 +1153,7 @@ HRESULT CSelectCarStateEngine::Process() {
             if (!fr_online::carSelectable(GameSettings.CarType))
                 GameSettings.CarType = gTitleScreenVars.pCurrentPlayer->iCarNum = 0;
 
-            if (!fr_online::carAllowed(GameSettings.CarType))
+            if (!fr_online::carAllowed(GameSettings.CarType) || !FrCarMatchesRaceKind(GameSettings.CarType))
                 GameSettings.CarType = gTitleScreenVars.pCurrentPlayer->iCarNum =
                     NextRoomCar(GameSettings.CarType, 1);
             // Set the car select menu and camera position

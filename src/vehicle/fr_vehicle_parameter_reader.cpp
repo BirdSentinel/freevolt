@@ -530,6 +530,14 @@ bool ReadCarInfo(FILE* fp, const CHAR* szRoot) {
                 FrSetCarShadow(CarList[iCar], NULL, NULL, tInt);
         }
 
+        // BOAT: the vehicle is a boat (floats, propeller drive, Boat Racing only)
+        else if (Compare(word, "BOAT")) {
+            if (!ReadBool(&tBool, fp))
+                return FALSE;
+            for (iCar = 0; iCar < CarListSize; ++iCar)
+                FrCarOptionsFor(CarList[iCar]).boat = tBool;
+        }
+
         else if (Compare(word, "CPUSELECTABLE") || Compare(word, "STATISTICS")) {
             const long cpu = Compare(word, "CPUSELECTABLE");
             if (!ReadBool(&tBool, fp))

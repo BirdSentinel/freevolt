@@ -40,7 +40,7 @@ inline Completion complete(const std::wstring& text, size_t caret,
     if (args.empty()) {
         if (query.empty() || query[0] != L'/')
             return result;
-        for (auto command : {L"/help", L"/cars", L"/switchcar", L"/pickup", L"/pickups", L"/finishrace",
+        for (auto command : {L"/help", L"/vehicles", L"/switchvehicle", L"/pickup", L"/pickups", L"/finishrace",
                              L"/botdebug", L"/noclip", L"/freecam", L"/bots", L"/addbot",
                              L"/removebot", L"/botpickup", L"/botpaths", L"/botpickups", L"/clear"})
             add(command);
@@ -48,7 +48,7 @@ inline Completion complete(const std::wstring& text, size_t caret,
     }
     const auto& verb = args[0];
     const auto position = args.size();
-    if (verb == L"/switchcar" && position == 1) {
+    if ((verb == L"/switchvehicle" || verb == L"/switchcar") && position == 1) {
         for (const auto& car : cars)
             add(car);
     } else if ((verb == L"/pickup" && position == 1) ||

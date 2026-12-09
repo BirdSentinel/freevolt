@@ -89,7 +89,7 @@ void promptInput(const SDL_Event& e) {
 }
 const char* actionNames[] = {"Accelerate",  "Brake / reverse", "Steer left", "Steer right",
                              "Fire pickup", "Reposition",      "Horn",       "Camera",
-                             "Pause",       "Flip car", "Race standings"};
+                             "Pause",       "Flip vehicle", "Race standings"};
 int keys[] = {SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT, SDL_SCANCODE_LCTRL,
               SDL_SCANCODE_R,  SDL_SCANCODE_X,    SDL_SCANCODE_C,    SDL_SCANCODE_P,     SDL_SCANCODE_HOME, SDL_SCANCODE_L};
 int buttons[] = {-12,

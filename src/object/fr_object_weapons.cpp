@@ -538,6 +538,7 @@ long InitWaterBomb(OBJECT* obj, FrObjectInitArg* flags) {
     // setup waterbomb
 
     bomb->Age = 0.0f;
+    bomb->WaterTime = 0.0f;
     bomb->BangTol = frand(WATERBOMB_BANG_VAR) + WATERBOMB_BANG_MIN;
     bomb->ScalarHoriz = Real(1);
     bomb->ScalarVert = Real(1);
@@ -2236,8 +2237,27 @@ void WaterBombHandler(OBJECT* obj) {
         obj->body.BangMag = 0.0f;
     }
 
-    // bang?
-    if (bomb->Age > WATERBOMB_MAX_AGE) {
+    // bang? A balloon on water drifts on for a moment, so it can still reach
+    // a nearby target, then bursts instead of floating until it hits
+    // something.
+    bool onWater = false;
+    {
+        for (OBJECT* water = NextObjectOfType(OBJ_ObjectHead, OBJECT_TYPE_WATERBOX); water;
+             water = NextObjectOfType(water->next, OBJECT_TYPE_WATERBOX)) {
+            auto* box = static_cast<WATERBOX_OBJ*>(water->Data);
+            // Count a balloon resting on the surface, not only a sunken one.
+            const FrVector3& p = obj->body.Centre.Pos;
+            if (box && water->aihandler && p.v[X] >= box->Box.Xmin && p.v[X] <= box->Box.Xmax &&
+                p.v[Z] >= box->Box.Zmin && p.v[Z] <= box->Box.Zmax &&
+                p.v[Y] >= box->Box.Ymin - WATERBOMB_RADIUS && p.v[Y] <= box->Box.Ymax) {
+                onWater = true;
+                break;
+            }
+        }
+    }
+    if (onWater)
+        bomb->WaterTime += TimeStep;
+    if (bomb->Age > WATERBOMB_MAX_AGE || bomb->WaterTime > WATERBOMB_MAX_WATER_TIME) {
         SetPlane(&obj->body.BangPlane, ZERO, -ONE, ZERO, obj->body.Centre.Pos.v[Y]);
         bomb->BangTol = -ONE;
     }

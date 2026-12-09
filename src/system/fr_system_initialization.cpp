@@ -7,6 +7,7 @@
 #include "vehicle/fr_vehicle_skins.h"
 #include "vehicle/fr_vehicle_catalogue.h"
 #include "vehicle/fr_vehicle_options.h"
+#include "race/fr_race_boat.h"
 #include <fstream>
 #include <vector>
 #include <algorithm>
@@ -92,6 +93,7 @@ long FrCupInstalled(long cup) {
     return TRUE;
 }
 long FrFirstTrackForMode(long mode) {
+    if (mode==FR_MENU_MODE_BOAT) return FrFirstBoatTrack();
     for (long i=0; i<GameSettings.LevelNum; ++i) {
         if (!DoesLevelExist(i)) continue;
         const auto type=GetLevelInfo(i)->TrackType;
@@ -107,6 +109,7 @@ long FrModeInstalled(long mode) {
         return FrCustomAvailable();
     }
     if (mode==GAMETYPE_CLOCKWORK && !FrClockworkInstalled()) return FALSE;
+    if (mode==FR_MENU_MODE_BOAT) return FrBoatModeInstalled();
     return FrFirstTrackForMode(mode)>=0;
 }
 void StartInitTitleScreenVars() {
@@ -272,6 +275,8 @@ void FrInitializeContentCatalogue() {
                     info->TrackType = TRACK_TYPE_FRONTEND;
                 else if (type == 1)
                     info->TrackType = TRACK_TYPE_BATTLE;
+                else if (type == FR_INF_GAMETYPE_BOAT)
+                    info->TrackType = TRACK_TYPE_BOAT;
             }
             if (_strnicmp(line.c_str(), "NAME", 4) || line.size() <= 4 ||
                 !isspace(static_cast<unsigned char>(line[4])))

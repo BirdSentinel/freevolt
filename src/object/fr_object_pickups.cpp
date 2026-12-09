@@ -20,6 +20,7 @@
 
 #include "system/fr_system_file_io.h"
 #include "render/fr_render_lighting.h"
+#include "race/fr_race_boat.h"
 
 #define MAX_PICKUP_PLAYERS 100
 
@@ -149,6 +150,33 @@ long SelectPickupForRoll(long position, long computer, long roll) {
             pos = StartData.PlayerNum > 0 ? StartData.PlayerNum - 1 : 0;
     }
     long previous = 0, c;
+    if (FrBoatRacingActive()) {
+        // Oil slicks and chrome balls make no sense on water: re-spread the
+        // roll over the remaining weapons, keeping their relative weights.
+        long weight[PICKUP_NTYPES - 1], total = 0;
+        for (c = 0; c < PICKUP_NTYPES - 1; ++c) {
+            const long cumulative = PickupWeightPos[pos][c];
+            weight[c] = cumulative > previous ? cumulative - previous : 0;
+            if (cumulative > previous)
+                previous = cumulative;
+            if (c == PICKUP_TYPE_OILSLICK || c == PICKUP_TYPE_CHROMEBALL)
+                weight[c] = 0;
+            total += weight[c];
+        }
+        if (total > 0) {
+            const long scaled = long(((__int64)roll * total) >> 15);
+            long cumulative = 0;
+            for (c = 0; c < PICKUP_NTYPES - 1; ++c) {
+                cumulative += weight[c];
+                if (weight[c] && scaled < cumulative)
+                    return c;
+            }
+            for (c = PICKUP_NTYPES - 2; c >= 0; --c)
+                if (weight[c])
+                    return c;
+        }
+        previous = 0;
+    }
     for (c = 0; c < PICKUP_NTYPES - 1; ++c) {
         if (previous != PickupWeightPos[pos][c] && roll < PickupWeightPos[pos][c])
             break;

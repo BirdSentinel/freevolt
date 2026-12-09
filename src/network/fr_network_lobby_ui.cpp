@@ -4,6 +4,7 @@
 // Desktop adaptation of ui_SystemLink and ui_WaitingRoom. Uses the original
 // menu animation, spru frame, font, camera and child state engines.
 #include "network/fr_network_session.h"
+#include "race/fr_race_boat.h"
 #include "ui/fr_ui_battle_notice.h"
 #include "network/fr_network_ip_lookup.h"
 #include "network/fr_network_transport.h"
@@ -351,10 +352,12 @@ MENU connectionMenu = {TEXT_MULTIPLAYER,
 std::vector<unsigned> visibleModes, visibleCups;
 void createMode(FrMenuHeader* h, MENU* m) {
     visibleModes.clear();
-    const long types[]={GAMETYPE_SINGLE,GAMETYPE_NETWORK_BATTLETAG,GAMETYPE_TRAINING,GAMETYPE_CHAMPIONSHIP};
-    const wchar_t* labels[]={L"Single Race",L"Battle Tag",L"Stunt Arena",L"Championship"};
+    // Indices match the online room modes; FR_ONLINE_MODE_BOAT is the last one.
+    const long types[]={GAMETYPE_SINGLE,GAMETYPE_NETWORK_BATTLETAG,GAMETYPE_TRAINING,GAMETYPE_CHAMPIONSHIP,
+                        FR_MENU_MODE_BOAT};
+    const wchar_t* labels[]={L"Single Race",L"Battle Tag",L"Stunt Arena",L"Championship",L"Boat Racing"};
     m->CurrentItemIndex=0;
-    for (unsigned i=0;i<4;++i) if (FrModeInstalled(types[i])) {
+    for (unsigned i=0;i<5;++i) if (FrModeInstalled(types[i])) {
         if (draftMode==i) m->CurrentItemIndex=int(visibleModes.size());
         visibleModes.push_back(i); h->AddMenuItem(labels[i]);
     }
@@ -362,6 +365,7 @@ void createMode(FrMenuHeader* h, MENU* m) {
 }
 BOOL inputMode(FrMenuHeader* h, DWORD key) {
     if (key == MENU_INPUT_BACK) {
+        FrBoatRacing = active() && boatRoom();
         online.NextState(active() ? 10 : 0);
         return TRUE;
     }
@@ -377,6 +381,8 @@ BOOL inputMode(FrMenuHeader* h, DWORD key) {
         if (draftMode == 3) { online.NextState(43); return TRUE; }
         GameSettings.GameType = draftMode == 1 ? GAMETYPE_NETWORK_BATTLETAG :
                                 draftMode == 2 ? GAMETYPE_TRAINING : GAMETYPE_SINGLE;
+        // Track selection lists boat tracks only while drafting a Boat Racing room.
+        FrBoatRacing = draftMode == FR_ONLINE_MODE_BOAT;
         gTitleScreenVars.mirror = gTitleScreenVars.reverse = FALSE;
         bool available = false;
         for (int i = 0; i < GameSettings.LevelNum; ++i) {
@@ -531,6 +537,7 @@ HRESULT OnlineEngine::Process() {
             break;
         case 42:
             if (draftMode != 3 && g_SelectTrackStateEngine.GetStatus() == STATEENGINE_TERMINATED) {
+                FrBoatRacing = active() && boatRoom();
                 m_State = 40;
                 break;
             }
@@ -920,7 +927,7 @@ static void CreateRoomOptions(FrMenuHeader* h, MENU*) {
     h->AddMenuItem(L"Players");
     h->AddMenuItem((fr_online::battleRoom() || fr_online::stuntRoom()) ? L"Time limit" :
                    fr_online::championshipRoom() ? L"Cup laps (fixed)" : L"Laps");
-    h->AddMenuItem(L"Car rating");
+    h->AddMenuItem(L"Vehicle rating");
     h->AddMenuItem(L"Bots");
     for (int i = 0; i < 4; ++i) {
         h->menuItems[i]->DrawFunc = DrawRoomOption;
@@ -1161,7 +1168,7 @@ static void DrawDesktopWaitingRoom(FrMenuHeader* h, MENU*) {
         labels.push_back("Start Race");
     labels.push_back(LocalReady() ? "Unready" : "Ready");
     labels.push_back("Options");
-    labels.push_back("Select Car");
+    labels.push_back("Select Vehicle");
     if (fr_online::host())
         labels.push_back("Game mode / Track");
     labels.push_back("Show IP");
@@ -1219,12 +1226,12 @@ static void DrawDesktopWaitingRoom(FrMenuHeader* h, MENU*) {
                        ? L"Time: " + std::to_wstring(fr_online::roomBattleSeconds()) + L" sec"
                        : L"Laps: " + std::to_wstring(fr_online::roomLaps()));
     detail(y + 62,
-           std::wstring(L"Cars: ") + (fr_online::roomRating() < 0
+           std::wstring(L"Vehicles: ") + (fr_online::roomRating() < 0
                                           ? L"Any"
                                           : TEXT_TABLE(TEXT_CAR_RATING_ROOKIE + fr_online::roomRating())));
     detail(y + 80, L"Max players: " + std::to_wstring(fr_online::roomLimit()));
     row(x, y, "Player", nameWidth, MENU_TEXT_RGB_CHOICE);
-    row(carX, y, fr_online::championshipRoom() ? "Cup points" : "Car", nameWidth, MENU_TEXT_RGB_CHOICE);
+    row(carX, y, fr_online::championshipRoom() ? "Cup points" : "Vehicle", nameWidth, MENU_TEXT_RGB_CHOICE);
     row(statusX, y, "Status", 86, MENU_TEXT_RGB_CHOICE);
     const auto& roster = fr_online::members();
     for (size_t i = 0; i < roster.size(); ++i) {
@@ -1241,13 +1248,13 @@ static void DrawDesktopWaitingRoom(FrMenuHeader* h, MENU*) {
     if (warning.rfind("Hosting on UDP port ", 0) == 0 || warning == "Connected" ||
         warning == "Room options updated" || warning == "Race running" ||
         warning == "Waiting for players to load" || warning == "A player left. The race continues." ||
-        warning == "Select a car matching the room rating")
+        warning == "Select a vehicle matching the room rating")
         warning.clear();
     bool needsCar = false;
     for (const auto& member : roster) {
         if (member.id == fr_online::localId() && !fr_online::memberCarAllowed(member)) {
             needsCar = true;
-            warning = "Select a car matching the room rating";
+            warning = "Select a vehicle matching the room rating";
             break;
         }
     }

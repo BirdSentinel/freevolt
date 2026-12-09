@@ -43,7 +43,7 @@ static WCHAR* g_pHardCodedStrings[TEXT_NTEXTS] = {
     L"Mode",
     L"Enter Nickname",
     L"Select Race",
-    L"Select Car",
+    L"Select Vehicle",
     L"Select Track",
     L"Summary",
     L"Single Player",
@@ -89,7 +89,7 @@ static WCHAR* g_pHardCodedStrings[TEXT_NTEXTS] = {
     L"Practice",
     L"Stunt Arena",
     L"Edit Mode",
-    L"Calculate Car Stats",
+    L"Calculate Vehicle Stats",
 
     // Select Track
     L"Laps",
@@ -109,14 +109,14 @@ static WCHAR* g_pHardCodedStrings[TEXT_NTEXTS] = {
     L"View Credits",
 
     // Game Settings
-    L"Number of Cars",
-    L"Random Cars",
+    L"Number of Vehicles",
+    L"Random Vehicles",
     L"Random Tracks",
     L"Pick ups",
     L"Number of Laps",
     L"Battle Tag Time",
     L"Difficulty",
-    L"Ghost Car",
+    L"Ghost Vehicle",
     L"Speed Units",
 
     // Misc.
@@ -223,9 +223,9 @@ static WCHAR* g_pHardCodedStrings[TEXT_NTEXTS] = {
     L"MIRRORED TRACKS",
     L"REVERSED TRACKS",
     L"HAVE BEEN UNLOCKED",
-    L"NEW DELIVERY OF CARS",
+    L"NEW DELIVERY OF VEHICLES",
     L"YOU HAVE UNLOCKED",
-    L"NEW CARS",
+    L"NEW VEHICLES",
     L"1ST",
     L"2ND",
     L"3RD",
@@ -275,7 +275,7 @@ static WCHAR* g_pHardCodedStrings[TEXT_NTEXTS] = {
 
     // Select Mode
     L"Full Speed; Realistic Collision",
-    L"Full Speed; Simple Car Collision",
+    L"Full Speed; Simple Vehicle Collision",
     L"Full Speed; Simple Collision",
     L"Reduced Speed; Simple Collision",
 
@@ -283,7 +283,7 @@ static WCHAR* g_pHardCodedStrings[TEXT_NTEXTS] = {
     L"Accelerate",
     L"Reverse",
     L"Fire",
-    L"Flip Car",
+    L"Flip Vehicle",
     L"Reposition",
     L"Pause",
 
@@ -300,7 +300,7 @@ static WCHAR* g_pHardCodedStrings[TEXT_NTEXTS] = {
     L"Game Mode:",
     L"Stage:",
     L"Track:",
-    L"Car",
+    L"Vehicle",
     L"Won Race:",
     L"Found Star:",
     L"Stars Collected:",
@@ -335,7 +335,7 @@ static WCHAR* g_pHardCodedStrings[TEXT_NTEXTS] = {
     L"CONGRATULATIONS!",
     L"CHAMPIONSHIP FINISHED!",
     L"YOU FAILED TO QUALIFY!",
-    L"car",
+    L"vehicle",
     L"points",
 
     // Stats
@@ -369,7 +369,7 @@ static WCHAR* g_pHardCodedStrings[TEXT_NTEXTS] = {
     L"Game Over! Better Luck Next Time!",
 
     // TitleScr.cpp
-    L"NEW DELIVERY OF CARS!\n(Check the stack of boxes on\nthe Car Selection Screen)\n",
+    L"NEW DELIVERY OF VEHICLES!\n(Check the stack of boxes on\nthe Vehicle Selection Screen)\n",
     L"CONGRATULATIONS!\n%s TRACKS ARE NOW\nAVAILABLE IN REVERSE MODE\n(Press DOWN on Track Selection "
     L"screen)\n",
     L"CONGRATULATIONS!\n%s TRACKS ARE NOW\nAVAILABLE IN MIRROR MODE\n(Press UP on Track Selection screen)\n",
@@ -461,7 +461,7 @@ static WCHAR* g_pHardCodedStrings[TEXT_NTEXTS] = {
     L"Downloading new content.",
     L"\201 Cancel Update",
     L"Confirm",
-    L"Could not read new cars",
+    L"Could not read new vehicles",
     L"Update complete",
     L"Error:\n",
     L"Online Store",
@@ -603,9 +603,9 @@ static WCHAR* g_pHardCodedStrings[TEXT_NTEXTS] = {
     L"Average Speed",
     L"%5.1f KPH",
     L"Best Split Time",
-    L"Best Split Car",
+    L"Best Split Vehicle",
     L"Best Lap Time",
-    L"Best Lap Car",
+    L"Best Lap Vehicle",
     L"Track Stats \200",
 
     // ui_WaitingRoom.cpp
@@ -691,7 +691,7 @@ static WCHAR* g_pHardCodedStrings[TEXT_NTEXTS] = {
     L"Left trigger:\n reverse",
     L"steer",
     L"fire weapon",
-    L"flip car",
+    L"flip vehicle",
     L"reset position",
 
     L"Weapons",
@@ -699,12 +699,12 @@ static WCHAR* g_pHardCodedStrings[TEXT_NTEXTS] = {
 
     L"Shockwave", // horns // 0
     L"A blue ball of electricity shoots from the\n"
-    L"front of the car, sending any cars in its path\n"
+    L"front of the vehicle, sending any vehicles in its path\n"
     L"flipping into the air.",
 
     L"Firework", // 1
     L"Fires a single rocket with limited homing\n"
-    L"capabilities ahead of the car, continuing until\n"
+    L"capabilities ahead of the vehicle, continuing until\n"
     L"it hits a wall or an opponent.",
 
     L"Firework Pack", // 2
@@ -712,34 +712,34 @@ static WCHAR* g_pHardCodedStrings[TEXT_NTEXTS] = {
     L"as above.",
 
     L"Electro Pulse", // 3
-    L"An electric current hums over the car.\n"
-    L"When another car is in close proximity,\n"
+    L"An electric current hums over the vehicle.\n"
+    L"When another vehicle is in close proximity,\n"
     L"a bolt connects the two and the victim's\n"
     L"power is temporarily cut.",
 
     L"Bomb", // 4
-    L"When the bomb is collected, the car's\n"
+    L"When the bomb is collected, the vehicle's\n"
     L"antenna starts fizzing down like a fuse,\n"
     L"and the body of the vehicle turns black.\n"
-    L"When the fuse reaches the bottom, the car\n"
-    L"blows up! If another car is touched before\n"
+    L"When the fuse reaches the bottom, the vehicle\n"
+    L"blows up! If another vehicle is touched before\n"
     L"the fuse burns down, the bomb is transferred.",
 
     L"Oil Slick", // 5
     L"A pool of oil is dropped on the floor\n"
-    L"directly behind the car. Each tire that is\n"
+    L"directly behind the vehicle. Each tire that is\n"
     L"driven through this pool temporarily loses\n"
     L"traction.",
 
     L"Water Balloons (pack of 3)", // 6
-    L"A water-filled balloon is hurled from the car.\n"
+    L"A water-filled balloon is hurled from the vehicle.\n"
     L"On impact with the floor (or opponent), it\n"
     L"bursts, affecting the grip of all vehicles in\n"
     L"the immediate vicinity.",
 
     L"Ball Bearing", // 7
     L"An extremely heavy ball bearing is dropped\n"
-    L"from the rear of the car, knocking anything in\n"
+    L"from the rear of the vehicle, knocking anything in\n"
     L"its path out of the way.",
 
     L"Clone Pick Up", // lighting //8
@@ -753,7 +753,7 @@ static WCHAR* g_pHardCodedStrings[TEXT_NTEXTS] = {
     L"speed by 10%.",
 
     L"Global Pulse", // star //10
-    L"Briefly robs other cars of power. When they\n"
+    L"Briefly robs other vehicles of power. When they\n"
     L"are collected, special things are unlocked in\n"
     L"the game.",
 

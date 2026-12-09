@@ -31,6 +31,7 @@
 #include "ui/fr_ui_state_engine.h"
 #include "race/fr_race_loop.h"
 #include "race/fr_race_championship.h"
+#include "race/fr_race_boat.h"
 #undef bool
 void FrReadRaceControl(FrPlayer*);
 void FrUpdateReplicatedCarSound(FrPlayer*);
@@ -1121,7 +1122,7 @@ void message(Connection c, Reader& r) {
             auto n = r.u32();
             if (cup < 1 || cup > CUSTOM_CUP || round >= unsigned(CupData[cup].NRaces) ||
                 seconds < 30 || seconds > (gameMode == 2 ? 300u : 120u) || seconds % 30 || rating > CAR_NRATINGS || !limit ||
-                limit > MaxPlayers || gameMode > 3 || !n || n > limit || !l || l > 99 || mode > MODE_KIDS)
+                limit > MaxPlayers || gameMode > FR_ONLINE_MODE_BOAT || !n || n > limit || !l || l > 99 || mode > MODE_KIDS)
                 throw std::runtime_error("Invalid room settings");
             std::vector<Member> list;
             std::set<unsigned> ids;
@@ -1139,6 +1140,7 @@ void message(Connection c, Reader& r) {
             hostedName = name;
             maxPlayers = limit;
             roomMode = gameMode;
+            FrBoatRacing = boatRoom();
             onlineCup = cup;
             cupRound = round;
             cupComplete = completed;
@@ -1407,6 +1409,7 @@ bool battleRoom() {
 unsigned gameMode() { return roomMode; }
 bool stuntRoom() { return roomMode == 2; }
 bool championshipRoom() { return roomMode == 3; }
+bool boatRoom() { return roomMode == FR_ONLINE_MODE_BOAT; }
 bool championshipInProgress() { return active() && championshipRoom() && championshipStarted && !cupComplete; }
 void prepareRaceTransition() {
     if (cupReloadPending) { cupReloadPending = false; prepareRace(); }
@@ -1415,14 +1418,14 @@ std::string modeName() {
     if (championshipRoom()) return (onlineCup == CUSTOM_CUP ?
         std::string(FrCustomCupName(), FrCustomCupName() + wcslen(FrCustomCupName())) + " " : std::string("Championship ")) + (cupComplete ? "complete" :
         std::to_string(cupRound + 1) + "/" + std::to_string(CupData[onlineCup].NRaces));
-    return stuntRoom() ? "Stunt Arena" : battleRoom() ? "Battle Tag" : "Single Race";
+    return stuntRoom() ? "Stunt Arena" : battleRoom() ? "Battle Tag" : boatRoom() ? "Boat Racing" : "Single Race";
 }
 unsigned championshipPoints(unsigned id) {
     const auto it = cupPoints.find(id);
     return it == cupPoints.end() ? 0 : it->second;
 }
 void selectMode(unsigned mode, unsigned cup) {
-    if (mode > 3 || cup < 1 || cup > CUSTOM_CUP || inRace || (active() && !host()))
+    if (mode > FR_ONLINE_MODE_BOAT || cup < 1 || cup > CUSTOM_CUP || inRace || (active() && !host()))
         throw std::runtime_error("Invalid online game mode");
     if (mode == 3 && (CupData[cup].NRaces < 1 || CupData[cup].NRaces > MAX_CUP_RACES))
         throw std::runtime_error("Select a valid championship first");
@@ -1431,6 +1434,7 @@ void selectMode(unsigned mode, unsigned cup) {
             if (!DoesLevelExist(CupData[cup].Level[i].Num))
                 throw std::runtime_error("Missing championship track");
     roomMode = mode;
+    FrBoatRacing = boatRoom();
     onlineCup = cup;
     cupRound = 0;
     cupComplete = roundScored = false;
@@ -1543,7 +1547,8 @@ bool carSelectable(int car) {
 }
 bool carAllowed(int car) {
     return car >= 0 && car < NCarTypes &&
-           (!active() || ratingLimit < 0 || CarInfo[car].Rating == ratingLimit);
+           (!active() || ratingLimit < 0 || CarInfo[car].Rating == ratingLimit) &&
+           (!active() || FrIsBoatCar(car) == boatRoom());
 }
 bool memberCarAllowed(const Member& m) {
     if (m.bot && championshipRoom() && onlineCup == CUSTOM_CUP) {
@@ -1562,7 +1567,7 @@ void changeRoomRules(unsigned limit, unsigned newLaps, unsigned seconds, int rat
         throw std::runtime_error("Invalid multiplayer options");
     bool available = false;
     for (int i = 0; i < NCarTypes; ++i)
-        if (carSelectable(i) && (rating < 0 || CarInfo[i].Rating == rating))
+        if (carSelectable(i) && FrIsBoatCar(i) == boatRoom() && (rating < 0 || CarInfo[i].Rating == rating))
             available = true;
     if (!available)
         throw std::runtime_error("No selectable cars in this rating");
@@ -1588,7 +1593,7 @@ void updateCar() {
         return;
     auto choice = local();
     if (choice.bot || !memberCarAllowed(choice)) {
-        notice = "Select a car matching the room rating";
+        notice = "Select a vehicle matching the room rating";
         return;
     }
     if (hosting) {
@@ -1698,7 +1703,7 @@ void ready(bool value) {
     if (value) {
         for (const auto& m : roster)
             if (m.id == me && !memberCarAllowed(m)) {
-                notice = "Select a car matching the room rating";
+                notice = "Select a vehicle matching the room rating";
                 return;
             }
     }
@@ -1722,7 +1727,7 @@ bool start() {
         return false;
     }
     if (!canStart()) {
-        notice = "Need a ready player and cars matching the room rating.";
+        notice = "Need a ready player and vehicles matching the room rating.";
         return false;
     }
     if (championshipRoom() && cupComplete) {
@@ -2020,14 +2025,14 @@ void debugBots(bool add, int value) {
                 }
             if (slot < 0) {
                 if (roster.size() >= maxPlayers) {
-                    puts("Room car limit reached.");
+                    puts("Room vehicle limit reached.");
                     break;
                 }
                 slot = int(roster.size());
             }
             auto* p = FrDebugAddBot(PLR_LocalPlayer->car.CarType, slot);
             if (!p) {
-                puts("No free car slots.");
+                puts("No free vehicle slots.");
                 break;
             }
             Member m;

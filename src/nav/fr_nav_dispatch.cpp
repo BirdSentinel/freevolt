@@ -1,3 +1,4 @@
+#include "race/fr_race_boat_runtime.h"
 #include "object/fr_object_train_route.h"
 #include "race/fr_race_split_screen.h"
 #include "network/fr_network_session.h"
@@ -253,6 +254,9 @@ void AI_ProcessAllAIs(void) {
                                   player->car.Body->Centre.Pos.v[Y], player->car.Body->Centre.Pos.v[Z]);
 #endif
     }
+
+    // Boat wakes follow the water contact of this frame.
+    FrUpdateBoatWakes();
 
     // call all AI handlers
 
@@ -669,8 +673,9 @@ static void UpdateCarSfx(FrPlayer* player) {
 
     // servo sfx?
 
+    // Boats have no steering servo, so they never play its sound.
     if ((player == PLR_LocalPlayer || (FrSplitInput.racing && player->type == PLAYER_LOCAL)) &&
-        abs(car->SteerAngle - car->LastSteerAngle) > 0.01f) {
+        !FrIsBoatCar(car->CarType) && abs(car->SteerAngle - car->LastSteerAngle) > 0.01f) {
         car->ServoFlag += TimeStep * 8.0f;
         if (car->ServoFlag > 1.0f)
             car->ServoFlag = 1.0f;
@@ -3165,9 +3170,18 @@ void WaterBoxWorldMeshFxChecker(void* data) {
 
     // create sin offsets
 
+    // The wave clock only runs while the race does: an offline pause freezes
+    // the distortion in place instead of letting it keep rippling.
+    static unsigned long waveTime = 0, lastTimer = 0;
+    if (lastTimer == 0 || TimerCurrent < lastTimer)
+        lastTimer = TimerCurrent;
+    if (!GameSettings.Paws || fr_online::active())
+        waveTime += TimerCurrent - lastTimer;
+    lastTimer = TimerCurrent;
+
     for (i = 0; i < 9; i++) {
         WaterBoxSinTable[i] =
-            (float)sin(TIME2MS(TimerCurrent) / ((float)i * 10.0f + 200.0f)) * WATERBOX_SINMUL;
+            (float)sin(TIME2MS(waveTime) / ((float)i * 10.0f + 200.0f)) * WATERBOX_SINMUL;
     }
 
     // loop thru world cubes

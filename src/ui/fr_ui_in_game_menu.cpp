@@ -262,7 +262,7 @@ static void DrawNewRaceMenu(FrMenuHeader* h, MENU*) {
     const float trackNameWidth = Min(360.f, g_pFont->GetTextWidth(trackName));
     DrawMenuTextWithArrows(row == 0, 320 - trackNameWidth * .5f, top+4 + offset,
                           color(0), trackName, 360);
-    const WCHAR* labels[] = {L"Car", L"Number of Cars", L"Number of Laps", L"Pickups", L"Bots use player car", L"Bot car rating"};
+    const WCHAR* labels[] = {L"Vehicle", L"Number of Vehicles", L"Number of Laps", L"Pickups", L"Bots use player vehicle", L"Bot vehicle rating"};
     for (int i = 1; i <= fields; ++i) {
         DrawMenuText(66, top+14 + i * 22 + offset, color(i), const_cast<WCHAR*>(labels[i - 1]));
         if (i == 1) swprintf(MenuBuffer, L"%S", CarInfo[newRaceCar].Name);

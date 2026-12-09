@@ -200,6 +200,9 @@ add_executable(freevolt
   src/ui/fr_ui_car_preview.cpp
   src/physics/fr_physics_water_contact.cpp
   src/vehicle/fr_vehicle_options.cpp
+  src/race/fr_race_boat.cpp
+  src/nav/fr_nav_boat_driver.cpp
+  src/render/fr_render_boat_wake.cpp
   # Built-in self checks reachable through --test-* command line switches.
   src/selftest/fr_selftest_race_gameplay.cpp
   src/selftest/fr_selftest_fades.cpp

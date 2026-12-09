@@ -28,6 +28,7 @@
 #include "ui/fr_ui_title_screen.h"
 #include "race/fr_race_ghost.h"
 #include "physics/fr_physics_motion.h"
+#include "race/fr_race_boat_runtime.h"
 #include "system/fr_system_timing.h"
 #include "input/fr_input_device.h"
 #include "object/fr_object_factory.h"
@@ -504,6 +505,89 @@ void MOV_MoveCarNew(OBJECT* carObj) {
 
 /////////////////////////////////////////////////////////////////////
 //
+// Move a boat (vehicle with "BOAT 1" in its parameters).
+//
+// Ported from the boat move handler of the original boat code, which is a
+// variant of the UFO handler: while the boat is in a water box the propeller
+// pushes it along its look axis, the hull resists sideways drift, the water
+// lifts it, the rudder turns it and it is kept upright. Out of the water there
+// is no drive and no steering (the wheels are unpowered and unsteered and have
+// almost no grip, see SetupCar), so the hull just slides on.
+//
+/////////////////////////////////////////////////////////////////////
+
+// Water propulsion, keel, rudder and buoyancy for a boat. Port of the boat
+// handling from the draft code: the hull floats at its waterline through a
+// damped buoyancy impulse instead of the old partial anti-gravity push, which
+// let the boat repeatedly sink and pop back up.
+static void FrApplyBoatImpulses(OBJECT* carObj, long powered) {
+    FrPlayer* player = carObj->player;
+    FrCar* car = &player->car;
+    if (!car->InWater)
+        return;
+
+    NEWBODY* body = &carObj->body;
+    PARTICLE* centre = &body->Centre;
+    FrMatrix3* mat = &centre->WMatrix;
+    const REAL dt = TimeStep;
+    const long assisted = powered && FrBoatAssistEnabled(player);
+
+    // Propeller
+    const REAL drive = powered ? 2000 * (assisted ? FrBoatAssist::Thrust : 1) * car->EngineVolt * dt *
+                                     abs(mat->m[UY])
+                               : ZERO;
+    // Keel: clamp the grip impulse so it cancels, never reverses, the drift.
+    REAL grip = assisted ? 5 * FrBoatAssist::Grip * dt : 5 * dt;
+    if (grip > centre->Mass)
+        grip = centre->Mass;
+    const REAL lateral = -grip * VecDotVec(&mat->mv[R], &centre->Vel);
+
+    FrVector3 impulse;
+    ScalarVecPlusScalarVec(drive, &mat->mv[L], lateral, &mat->mv[R], &impulse);
+
+    // Limit the next horizontal speed to the boat's top speed, including the
+    // impulses already queued this step.
+    const REAL topSpeed = car->TopSpeed;
+    if (centre->InvMass > 0 && topSpeed > 0) {
+        const REAL x = centre->Vel.v[X] + (centre->Impulse.v[X] + impulse.v[X]) * centre->InvMass;
+        const REAL z = centre->Vel.v[Z] + (centre->Impulse.v[Z] + impulse.v[Z]) * centre->InvMass;
+        const REAL speed = (REAL)sqrt(x * x + z * z);
+        if (speed > topSpeed) {
+            const REAL scale = topSpeed / speed;
+            impulse.v[X] = (x * scale - centre->Vel.v[X]) / centre->InvMass - centre->Impulse.v[X];
+            impulse.v[Z] = (z * scale - centre->Vel.v[Z]) / centre->InvMass - centre->Impulse.v[Z];
+        }
+    }
+
+    // Buoyancy
+    impulse.v[Y] += FrBoatBuoyancyImpulse(body->CollSkin.TightBBox, *mat, centre->Pos.v[Y], centre->Vel.v[Y],
+                                          FrBoatStateFor(car).waterSurface, centre->Mass, FLD_Gravity, dt);
+    ApplyParticleImpulse(centre, &impulse);
+
+    // Rudder. CPU rudders bypass the steering lag; players keep normal handling.
+    const REAL rudder = assisted ? FrBoatAssistRudder(player) : car->SteerAngle;
+    const REAL yaw = powered ? Real(15000) * (assisted ? FrBoatAssist::Torque : 1) * rudder * dt : ZERO;
+    VecPlusEqScalarVec(&body->AngImpulse, yaw, &mat->mv[U]);
+
+    // Keep the boat upright
+    FrVector3 rotAxis;
+    VecCrossVec(&mat->mv[U], &DownVec, &rotAxis);
+    VecPlusEqScalarVec(&body->AngImpulse, 20000 * dt, &rotAxis);
+}
+
+void MOV_MoveBoatCar(OBJECT* carObj) {
+    FrCar* car = &carObj->player->car;
+
+    FrApplyBoatImpulses(carObj, TRUE);
+    MOV_MoveCarNew(carObj);
+
+    // Boats have no powered wheels, so derive the engine revs from the
+    // forward speed for the engine sound.
+    car->Revs = 8 * abs(VecDotVec(&carObj->body.Centre.WMatrix.mv[L], &carObj->body.Centre.Vel));
+}
+
+/////////////////////////////////////////////////////////////////////
+//
 // Drop a car until its settled on the floor
 //
 /////////////////////////////////////////////////////////////////////
@@ -514,6 +598,10 @@ void MOV_DropCar(OBJECT* carObj) {
     carObj->body.Centre.Impulse.v[X] = carObj->body.Centre.Impulse.v[Z] = ZERO;
     ang = VecDotVec(&carObj->body.AngImpulse, &carObj->body.Centre.WMatrix.mv[U]);
     VecPlusEqScalarVec(&carObj->body.AngImpulse, -ang, &carObj->body.Centre.WMatrix.mv[U]);
+
+    // Boats float on the grid during the countdown.
+    if (carObj->player && FrIsBoatCar(carObj->player->car.CarType))
+        FrApplyBoatImpulses(carObj, FALSE);
 
     MOV_MoveCarNew(carObj);
 }

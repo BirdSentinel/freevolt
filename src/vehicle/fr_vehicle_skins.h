@@ -6,6 +6,8 @@ int FrSelectedCarSkin(long car);
 const char* FrCarSkinName(long car);
 const char* FrCarSkinTexture(long car, int skin);
 void FrCycleCarSkin(long car, int direction);
+// Changes the selected skin without reloading any car's texture.
+void FrSetSelectedCarSkin(long car, int skin);
 void FrApplyCarSkin(PlayerStruct* player, int skin);
 void FrSelectCarSkinPath(long car, const char* path);
 void FrCarAssetsTestAction(const char* action);

@@ -284,6 +284,8 @@ extern void CAI_CatchUp(struct PlayerStruct* playerPointer);
 extern void CAI_InitTimeStep(void);
 extern void CAI_UpdateTimeStep(int dT);
 extern void CAI_Process(struct PlayerStruct* playerPointer);
+// Boat controller, used by CAI_Process for boats.
+extern void FrProcessBoatDriver(struct PlayerStruct* player);
 extern void CAI_UpdateNodeData(struct PlayerStruct* playerPointer);
 extern int CAI_UpdateAiParameters(struct PlayerStruct* playerPointer);
 

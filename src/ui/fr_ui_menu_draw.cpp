@@ -284,7 +284,7 @@ void DrawYawSteeringSetting(FrMenuHeader* menu, MENU* active, FrMenuItem* item, 
     BeginTextState();
     g_pFont->SetScaleFactors(.75f, .75f);
     WCHAR line1[] = L"Adjusts steering to your speed and turning rate,";
-    WCHAR line2[] = L"making the car easier to control with a gamepad.";
+    WCHAR line2[] = L"making the vehicle easier to control with a gamepad.";
     g_pFont->DrawText(x + width * .5f, y + 5, MENU_TEXT_RGB_NORMAL, line1, MENU_FONT_CENTER_X, width - 24);
     g_pFont->DrawText(x + width * .5f, y + 23, MENU_TEXT_RGB_NORMAL, line2, MENU_FONT_CENTER_X, width - 24);
     g_pFont->SetScaleFactors(scaleX, scaleY);

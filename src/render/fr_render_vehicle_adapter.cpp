@@ -1,6 +1,7 @@
 #include "render/fr_render_canvas.h"
 #include "render/fr_render_frontend_scene.h"
 #include "system/fr_system_engine_headers.h"
+#include "race/fr_race_boat.h"
 #include "render/fr_render_mirrors.h"
 #include "system/fr_system_graphics_device.h"
 #include "physics/fr_physics_wheel.h"
@@ -215,9 +216,18 @@ void DrawCarAerial2(AERIAL* aerial, MODEL* secModel, MODEL* topModel, short flag
         MotionBlurAdd(&aerial->thisPos[iSec], &aerial->thisPos[iSec + 1], &delta[1], &delta[0], 0x000000,
                       0x800000);
 }
+extern decltype(&CheckModelMeshFx) FrModelMeshFx;
 void DrawCar(FrPlayer* player) {
     FrCar* car = &player->car;
     FrUnmirrorModelScope unmirror(&car->Body->Centre.WMatrix, &car->Body->Centre.Pos);
+    // A floating boat always sits in a water box. The water ripple would mark
+    // its hull as a changed mesh and stream every part from the CPU in every
+    // viewport, for a wobble of about one unit below the waterline.
+    struct MeshFxScope {
+        decltype(&CheckModelMeshFx) saved = FrModelMeshFx;
+        explicit MeshFxScope(bool skip) { if (skip) FrModelMeshFx = nullptr; }
+        ~MeshFxScope() { FrModelMeshFx = saved; }
+    } meshFx(FrIsBoatCar(car->CarType) != 0);
 
     // - short circuit all the local lighting and transform and fog tests
     //$END_ADDITION

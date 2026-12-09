@@ -325,7 +325,7 @@ long FrRaceDebugCommand(const std::string& command, long racing) {
             for (int i = 0; i < n; ++i) {
                 auto* player = FrDebugAddBot(PLR_LocalPlayer->car.CarType);
                 if (!player) {
-                    puts("No free car slots.");
+                    puts("No free vehicle slots.");
                     break;
                 }
                 printf("Added bot %ld\n", player->Slot);

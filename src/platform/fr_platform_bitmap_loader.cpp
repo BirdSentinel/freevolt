@@ -79,7 +79,7 @@ Bitmap load(const char* path, bool resolve = true) {
         DWORD headerSize = 0;
         input.read(reinterpret_cast<char*>(&fh), sizeof(fh));
         input.read(reinterpret_cast<char*>(&headerSize), 4);
-        if (input && fh.bfType == 0x4d42 && headerSize >= 56 && headerSize <= 124) {
+        if (input && fh.bfType == 0x4d42 && headerSize >= 40 && headerSize <= 124) {
             std::vector<unsigned char> header(headerSize);
             memcpy(header.data(), &headerSize, 4);
             input.read(reinterpret_cast<char*>(header.data() + 4), headerSize - 4);
@@ -107,7 +107,39 @@ Bitmap load(const char* path, bool resolve = true) {
                 }
                 return result;
             }
-            if (input && info.biBitCount == 32 && info.biCompression == BI_BITFIELDS) {
+            // 32-bit BI_RGB files exported from image editors often carry real alpha
+            // in the fourth byte (e.g. foliage cut-outs). LoadImage drops it, so
+            // decode directly and keep alpha unless the channel is entirely unused.
+            if (input && info.biBitCount == 32 && info.biCompression == BI_RGB) {
+                int width = info.biWidth, height = std::abs(info.biHeight);
+                if (width <= 0 || width > 16384 || height <= 0 || height > 16384 ||
+                    size_t(width) * height > 32 * 1024 * 1024)
+                    throw std::runtime_error("Invalid BMP dimensions: " + filename);
+                Bitmap result{width, height, std::vector<unsigned char>(size_t(width) * height * 4)};
+                std::vector<unsigned char> row(size_t(width) * 4);
+                input.seekg(fh.bfOffBits);
+                bool anyAlpha = false, partialAlpha = false;
+                for (int y = 0; y < height; ++y) {
+                    if (!input.read(reinterpret_cast<char*>(row.data()), row.size()))
+                        throw std::runtime_error("Truncated BMP pixels: " + filename);
+                    int destY = info.biHeight > 0 ? height - 1 - y : y;
+                    for (int x = 0; x < width; ++x) {
+                        auto* pixel = &result.rgba[(size_t(destY) * width + x) * 4];
+                        pixel[0] = row[x * 4 + 2];
+                        pixel[1] = row[x * 4 + 1];
+                        pixel[2] = row[x * 4];
+                        pixel[3] = row[x * 4 + 3];
+                        anyAlpha |= pixel[3] != 0;
+                        partialAlpha |= pixel[3] != 255;
+                    }
+                }
+                result.explicitAlpha = anyAlpha && partialAlpha;
+                if (!result.explicitAlpha)
+                    for (size_t i = 3; i < result.rgba.size(); i += 4)
+                        result.rgba[i] = 255;
+                return result;
+            }
+            if (input && headerSize >= 56 && info.biBitCount == 32 && info.biCompression == BI_BITFIELDS) {
                 int width = info.biWidth, height = std::abs(info.biHeight);
                 if (width <= 0 || width > 16384 || height <= 0 || height > 16384 ||
                     size_t(width) * height > 32 * 1024 * 1024)

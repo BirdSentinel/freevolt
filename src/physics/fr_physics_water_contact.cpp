@@ -2,14 +2,27 @@
 #include <memory>
 #include <stdexcept>
 #include "system/fr_system_engine_headers.h"
+#include "race/fr_race_boat_runtime.h"
 
 bool FrUpdateWaterContact(FrCar* car, OBJECT* objects) {
     bool inside = FALSE;
+    // Boats float on their hull, so any part of the hull touching the water
+    // counts; other cars use their centre of mass.
+    const bool boat = FrIsBoatCar(car->CarType);
     for (OBJECT* obj = objects; obj; obj = obj->next) {
         if (obj->Type != OBJECT_TYPE_WATERBOX || !obj->Data || !obj->aihandler)
             continue;
         auto* water = static_cast<WATERBOX_OBJ*>(obj->Data);
-        if (PointInBBox(&car->Body->Centre.Pos, reinterpret_cast<BBOX*>(&water->Box))) {
+        const bool touching =
+            boat ? FrBoatHullTouchesWater(car->Body->CollSkin.TightBBox, car->Body->Centre.WMatrix,
+                                          car->Body->Centre.Pos, water->Box)
+                 : PointInBBox(&car->Body->Centre.Pos, reinterpret_cast<BBOX*>(&water->Box));
+        if (touching) {
+            if (boat) {
+                FrBoatState& state = FrBoatStateFor(car);
+                state.waterSurface = water->Box.Ymin;
+                state.water = water->Box;
+            }
             inside = TRUE;
             break;
         }

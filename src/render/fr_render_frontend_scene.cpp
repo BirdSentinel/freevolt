@@ -1128,6 +1128,10 @@ static void flushSceneTransparency(bool underlaysOnly) {
 }
 
 void FrFlushSceneTransparency() { flushSceneTransparency(false); }
+// While set, each collected effect batch joins the depth sort as a single
+// entry at its mean depth instead of one entry per triangle.
+static bool groupSceneEffects = false;
+void FrSetSceneEffectGrouping(bool whole) { groupSceneEffects = whole; }
 void FrBeginSceneEffects() {
     // Reflections and their receiving floor must be complete before ground decals.
     // Keep windows/ghosts deferred until particles and decals join their depth sort.
@@ -1137,6 +1141,21 @@ void FrBeginSceneEffects() {
         // Screen-aligned billboards have a single depth. Preserve the legacy
         // three-corner arithmetic (including rounding), but queue the whole
         // quad once instead of sorting two identical keys and merging it later.
+        if (groupSceneEffects) {
+            // Large connected meshes such as boat wakes: thousands of single
+            // triangle batches would cost far more than any sorting gain.
+            float depth = 0;
+            for (unsigned i = 0; i < source.count; ++i) {
+                const auto& v = vertices[i];
+                depth += source.camera
+                    ? v.x * ViewMatrix.m[RZ] + v.y * ViewMatrix.m[UZ] + v.z * ViewMatrix.m[LZ] + ViewTrans.v[Z]
+                    : (v.rhw > 0 ? 1.f / v.rhw : 0.f);
+            }
+            sceneTransparent.push_back({depth / float(source.count), uint32_t(transparentBatches.size())});
+            transparentBatches.push_back(source);
+            transparentUnderlays.push_back(false);
+            return;
+        }
         bool flatQuad = !splitTriangles && !source.camera && source.count == 6;
         if (flatQuad) {
             for (unsigned i = 1; i < 6; ++i)
@@ -1825,8 +1844,15 @@ void FrontendScene::draw() {
         }
         static const bool cpuWorldLights = std::getenv("FREEVOLT_CPU_LIGHTS") != nullptr;
         static const bool streamDeformation = std::getenv("FREEVOLT_STREAM_DEFORMATION") != nullptr;
-        const bool deformableWorld = !streamDeformation && !cpuWorldLights && cache.allOpaque &&
-                                     cube.MeshFxFlag == MESHFX_USENEWVERTS && !RenderSettings.VertFogMul &&
+        // Water boxes ripple every cube they overlap, often a whole terrain or
+        // water mesh. Deform those on the GPU instead of streaming every face
+        // from the CPU in each viewport. Vertical fog stays baked from the rest
+        // position (the ripple moves vertices by a few units only), and
+        // transparent faces carry the same deformed model unless they use the
+        // world environment map, which has its own model.
+        const bool deformableWorld = !streamDeformation && !cpuWorldLights &&
+                                     (cache.allOpaque || !cache.transparentEnvironment) &&
+                                     cube.MeshFxFlag == MESHFX_USENEWVERTS &&
                                      !m.EnvVertNum && !m.MirrorPolyNum && !m.AnimPolyNum;
         if (deformableWorld && !cache.deformationGeometry) {
             cache.clear();

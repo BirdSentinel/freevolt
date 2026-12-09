@@ -1,4 +1,5 @@
 #include "race/fr_race_split_screen.h"
+#include "race/fr_race_boat.h"
 #include "network/fr_network_session.h"
 #include "system/fr_system_engine.h"
 #include "system/fr_system_globals.h"
@@ -294,6 +295,7 @@ void PLR_SetPlayerType(FrPlayer* newplayer, PLAYER_TYPE type) {
     }
     newplayer->ownedObject->defaultmovehandler = newplayer->ownedObject->movementHandler;
     newplayer->ownedObject->defaultcollhandler = newplayer->ownedObject->collisionHandler;
+    FrApplyBoatMoveHandler(newplayer);
 }
 void SetAllPlayerHandlersToDrop() {
     FrPlayer* player;

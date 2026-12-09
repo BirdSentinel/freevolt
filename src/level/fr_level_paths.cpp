@@ -1,6 +1,7 @@
 #include "system/fr_system_asset_scope.h"
 #include "race/fr_custom_championship.h"
 #include "network/fr_network_session.h"
+#include "race/fr_race_boat.h"
 #include <filesystem>
 #include <string>
 #include "level/fr_level_catalogue.h"
@@ -324,6 +325,10 @@ bool IsLevelSelectable(int iLevel) {
         if (Version == VERSION_DEV)
             return TRUE;
 #endif
+
+        // Boat Racing lists boat tracks only.
+        if (FrBoatTracksActive())
+            return pLevelInfo->TrackType == TRACK_TYPE_BOAT;
 
         // Is the track type OK for this game mode?
         switch (GameSettings.GameType) {

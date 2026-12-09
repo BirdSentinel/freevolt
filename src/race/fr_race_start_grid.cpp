@@ -1,5 +1,6 @@
 #include <stdexcept>
 #include "vehicle/fr_vehicle_options.h"
+#include "race/fr_race_boat.h"
 #include "vehicle/fr_vehicle_skins.h"
 // should this file be named "InitGame" instead?
 //-----------------------------------------------------------------------------
@@ -176,7 +177,8 @@ void RandomizeSingleRaceCars(void) {
     // count car num for each class
 
     for (i = 0; i < NCarTypes; i++) {
-        if (!FrCarOptionsFor(i).cpuSelectable || i == gTitleScreenVars.PlayerData[0].iCarNum)
+        if (!FrCarOptionsFor(i).cpuSelectable || i == gTitleScreenVars.PlayerData[0].iCarNum ||
+            !FrCarMatchesRaceKind(i))
             continue;
 
         if ((i == CARID_TROLLEY) || (i == CARID_KEY1) || (i == CARID_KEY2) || (i == CARID_KEY3) ||
@@ -252,7 +254,7 @@ void RandomizeSingleRaceCars(void) {
 
 long PickRandomCar(void) {
     std::vector<long> cars;
-    for (long i=0; i<NCarTypes; ++i) if (CarInfo[i].Selectable) cars.push_back(i);
+    for (long i=0; i<NCarTypes; ++i) if (CarInfo[i].Selectable && FrCarMatchesRaceKind(i)) cars.push_back(i);
     if (cars.empty()) throw std::runtime_error("No selectable cars installed");
     return cars[rand() % cars.size()];
 }

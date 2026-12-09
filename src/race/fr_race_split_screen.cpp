@@ -1,4 +1,5 @@
 #include "system/fr_system_content.h"
+#include "race/fr_race_boat.h"
 #include "race/fr_custom_championship.h"
 #include <vector>
 #include "race/fr_race_backdrop.h"
@@ -257,9 +258,9 @@ BOOL handleMultiplayer(FrMenuHeader* h, DWORD input) {
 std::vector<long> visibleModes, visibleCups;
 void createModes(FrMenuHeader* h, MENU*) {
     visibleModes.clear();
-    const long types[]={GAMETYPE_SINGLE,GAMETYPE_CHAMPIONSHIP,GAMETYPE_NETWORK_BATTLETAG,GAMETYPE_TRAINING};
-    const wchar_t* labels[]={L"Single Race",L"Championship",L"Battle Tag",L"Stunt Arena"};
-    for (int i=0;i<4;++i) if (FrModeInstalled(types[i])) { visibleModes.push_back(types[i]); h->AddMenuItem(labels[i]); }
+    const long types[]={GAMETYPE_SINGLE,GAMETYPE_CHAMPIONSHIP,GAMETYPE_NETWORK_BATTLETAG,GAMETYPE_TRAINING,FR_MENU_MODE_BOAT};
+    const wchar_t* labels[]={L"Single Race",L"Championship",L"Battle Tag",L"Stunt Arena",L"Boat Racing"};
+    for (int i=0;i<5;++i) if (FrModeInstalled(types[i])) { visibleModes.push_back(types[i]); h->AddMenuItem(labels[i]); }
 }
 void createDifficulty(FrMenuHeader* h, MENU* m) {
     for (int i = 0; i < 4; ++i) h->AddMenuItem(TEXT_TABLE(TEXT_MODE_SIMULATION + i));
@@ -283,6 +284,9 @@ BOOL handleModes(FrMenuHeader* h, DWORD input) {
     if (input == MENU_INPUT_BACK) { h->SetNextMenu(&difficulty); return TRUE; }
     if (input == MENU_INPUT_SELECT) {
         mode = visibleModes.at(h->activeMenu->CurrentItemIndex);
+        // Boat Racing is a single race restricted to boats and boat tracks.
+        FrBoatRacing = mode == FR_MENU_MODE_BOAT;
+        if (FrBoatRacing) mode = GAMETYPE_SINGLE;
         if (mode == GAMETYPE_TRAINING) seconds = std::clamp(seconds, 30, 300);
         GameSettings.GameType = mode == GAMETYPE_CHAMPIONSHIP ? GAMETYPE_SINGLE : mode;
         chooseTrack(h); return TRUE;
@@ -305,7 +309,7 @@ void drawOption(FrMenuHeader* h, MENU* m, FrMenuItem*, int row) {
         BeginTextState();
         g_pFont->DrawText(h->m_XPos + h->m_XSize * .5f, y,
             MENU_COLOR_OPAQUE | (selected ? MENU_TEXT_RGB_HILITE : MENU_TEXT_RGB_NORMAL),
-            L"Choose cars", MENU_FONT_CENTER_X, h->m_XSize - 20);
+            L"Choose vehicles", MENU_FONT_CENTER_X, h->m_XSize - 20);
         return;
     }
     const int field = optionField(row);
@@ -320,7 +324,7 @@ void drawOption(FrMenuHeader* h, MENU* m, FrMenuItem*, int row) {
         else swprintf(value, L"%d", bots);
     } else if (field == 2) { label = L"Pickups"; wcscpy(value, gTitleScreenVars.pickUps ? L"On" : L"Off"); }
     else if (field == 3) { label = L"Collision"; wcscpy(value, FrSplitInput.carCollisions ? L"On" : L"Off"); }
-    else { label = L"Car rating"; wcscpy(value, FrSplitInput.carRating < 0 ? L"Any" :
+    else { label = L"Vehicle rating"; wcscpy(value, FrSplitInput.carRating < 0 ? L"Any" :
         TEXT_TABLE(TEXT_CAR_RATING_ROOKIE + FrSplitInput.carRating)); }
     DrawMenuText(h->m_XPos, y, selected ? MENU_TEXT_RGB_HILITE : MENU_TEXT_RGB_NORMAL, label, 230);
     DrawMenuTextWithArrows(selected, h->m_XPos + 250, y, MENU_TEXT_RGB_NORMAL, value, 150);
@@ -707,7 +711,8 @@ int FrSplitPlayerIndex(const FrPlayer* player) {
 }
 long FrSplitCarAllowed(int car) {
     return FrCarInstalled(car) &&
-        (!FrSplitInput.active || FrSplitInput.carRating < 0 || CarInfo[car].Rating == FrSplitInput.carRating);
+        (!FrSplitInput.active || FrSplitInput.carRating < 0 || CarInfo[car].Rating == FrSplitInput.carRating) &&
+        (!FrSplitInput.active || FrCarMatchesRaceKind(car));
 }
 void FrSplitPrepareRace() {
     bots = std::clamp(bots, 0, MAX_RACE_CARS - FrSplitInput.count);

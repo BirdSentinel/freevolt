@@ -1,4 +1,5 @@
 #include "race/fr_race_backdrop.h"
+#include "race/fr_race_boat.h"
 #include "system/fr_system_content.h"
 #include <algorithm>
 #include <iterator>
@@ -47,10 +48,13 @@ bool usableRaceTrack(long level) {
     if (!std::filesystem::exists(base + ".fan"))
         return false;
     // Race selectability depends on the game type; the menu may be in any mode here.
-    const long saved = GameSettings.GameType;
+    // The background race is never a Boat Racing event.
+    const long saved = GameSettings.GameType, savedBoat = FrBoatRacing;
     GameSettings.GameType = GAMETYPE_SINGLE;
+    FrBoatRacing = FALSE;
     const bool selectable = IsLevelSelectable(level);
     GameSettings.GameType = saved;
+    FrBoatRacing = savedBoat;
     return selectable;
 }
 
@@ -165,7 +169,7 @@ bool FrResolvePodiumFrontend() {
     return true;
 }
 
-static long savedLevel, savedTrack, savedMirror, savedReverse, savedGameType, savedRandomTrack;
+static long savedLevel, savedTrack, savedMirror, savedReverse, savedGameType, savedRandomTrack, savedBoatRacing;
 static std::string savedDirectory, savedStart;
 void FrBeginBackdropTrackSelection() {
     savedLevel = gTitleScreenVars.iLevelNum;
@@ -176,8 +180,10 @@ void FrBeginBackdropTrackSelection() {
     savedStart = StartData.LevelDir;
     savedGameType = GameSettings.GameType;
     savedRandomTrack = GameSettings.RandomTrack;
+    savedBoatRacing = FrBoatRacing;
     // The selector lists race tracks for the current game type and starts at RegistrySettings.LevelDir.
     GameSettings.GameType = GAMETYPE_SINGLE;
+    FrBoatRacing = FALSE;
     GameSettings.RandomTrack = FALSE;
     const long current = chosenRaceTrack();
     if (current >= 0) {
@@ -204,6 +210,7 @@ void FrFinishBackdropTrackSelection() {
     gTitleScreenVars.reverse = savedReverse;
     GameSettings.GameType = savedGameType;
     GameSettings.RandomTrack = savedRandomTrack;
+    FrBoatRacing = savedBoatRacing;
     strcpy_s(RegistrySettings.LevelDir, savedDirectory.c_str());
     strcpy_s(StartData.LevelDir, savedStart.c_str());
 }
@@ -250,8 +257,12 @@ void FrPrepareBackdropRace() {
     // The unattended background uses installed content, independent of menu unlocks.
     // Deal each available car once, then refill the pool to fill every grid slot.
     std::vector<long> installed, remaining;
+    // Boats stay out of the land race unless nothing else is installed.
     for (long car = 0; car < NCarTypes; ++car)
-        if (FrCarInstalled(car)) installed.push_back(car);
+        if (FrCarInstalled(car) && !FrIsBoatCar(car)) installed.push_back(car);
+    if (installed.empty())
+        for (long car = 0; car < NCarTypes; ++car)
+            if (FrCarInstalled(car)) installed.push_back(car);
     if (installed.empty()) throw std::runtime_error("No installed cars for the background race");
     for (long i = 0; i < DEFAULT_RACE_CARS; ++i) {
         if (remaining.empty()) remaining = installed;

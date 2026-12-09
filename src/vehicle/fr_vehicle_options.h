@@ -5,6 +5,8 @@ struct FrCarOptions {
     char engine[256]{}, servo[256]{}, honk[256]{};
     long camera = 0, useDefault = 1, fixedOffset = 1, fixedLook = 1;
     float hood[3]{}, rear[3]{}, hoodLook = .05f, rearLook = .05f;
+    // "BOAT 1" in parameters.txt: boat physics, only selectable in Boat Racing.
+    long boat = 0;
 };
 FrCarOptions& FrCarOptionsFor(long car);
 

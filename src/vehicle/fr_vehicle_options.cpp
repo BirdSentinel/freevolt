@@ -5,6 +5,7 @@
 #include "system/fr_system_content.h"
 #include "system/fr_system_engine_headers.h"
 #include "ui/fr_ui_menu_text.h"
+#include "race/fr_race_boat.h"
 FrCarOptions& FrCarOptionsFor(long car) {
     static std::map<long, FrCarOptions> options;
     return options[car];
@@ -30,6 +31,9 @@ long FrCycleBotRating(long rating, long direction) {
 
 long FrRaceBotEligible(long car) {
     if (car < 0 || car >= NCarTypes || !FrCarInstalled(car) || !FrCarOptionsFor(car).cpuSelectable)
+        return FALSE;
+    // Boat Racing fields boats only; boats never join other races.
+    if (!FrCarMatchesRaceKind(car))
         return FALSE;
     switch (car) {
         case CARID_TROLLEY: case CARID_KEY1: case CARID_KEY2: case CARID_KEY3:

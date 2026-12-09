@@ -828,7 +828,7 @@ void FrDebugStart(bool showConsole) {
     if (!launched || !InterlockedCompareExchange(&channel->windowReady, 0, 0))
         throw std::runtime_error("Cannot start debug console window");
     if (showConsole)
-        puts("Debug console ready. Commands: /help, /cars, /switchcar <folder>, /pickup <name> <1..99>, "
+        puts("Debug console ready. Commands: /help, /vehicles, /switchvehicle <folder>, /pickup <name> <1..99>, "
              "/pickups, /botdebug on, /clear");
 }
 int FrDebugConsoleMain(int argc, char** argv) {
@@ -929,7 +929,7 @@ void FrDebugSetCars(std::vector<std::string> folders) {
     for (const auto& folder : folders)
         names += folder + "\n";
     if (names.size() >= sizeof(channel->cars)) {
-        puts("[WARNING] Car list is too large for console completion.");
+        puts("[WARNING] Vehicle list is too large for console completion.");
         return;
     }
     memcpy(channel->cars, names.c_str(), names.size() + 1);

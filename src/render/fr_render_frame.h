@@ -13,6 +13,8 @@ void FrSubmitNativeBatch(const fr::VulkanBatch& batch);
 extern void (*FrCollectSceneEffect)(const fr::VulkanVertex*, const fr::VulkanBatch&);
 void FrBeginSceneEffects();
 void FrFlushSceneTransparency();
+// Collect whole effect batches as single depth-sorted entries (see the scene).
+void FrSetSceneEffectGrouping(bool whole);
 void FrPrepareNativeBatch(fr::VulkanBatch& batch);
 bool FrSupportsShaderModelMirrors();
 #include <memory>
