@@ -25,6 +25,9 @@ struct FrBoatState {
     REAL aiBank = 0;         // AI: last probed clearance ahead
     REAL aiBankLength = 0;   // AI: probe length of the last cast
     FrVector3 aiBankNormal{}; // AI: bank normal of the last cast
+    // Oil slick effect: ramps up while the hull is in a slick and back down
+    // over a couple of seconds after leaving it.
+    REAL oilFactor = 0;
 };
 
 // The state is keyed by the car and lives for the whole session.

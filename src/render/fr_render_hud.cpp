@@ -925,13 +925,14 @@ void DrawControlPanel(void) {
             pickup = PLR_LocalPlayer->PickupType;
             col = 0;
         } else if (PLR_LocalPlayer->PickupCycleSpeed && FrBoatRacingActive()) {
-            // Boat Racing never hands out oil slicks or chrome balls, so the
-            // roulette leaves them out too. The spin is re-spread over the
+            // Boat Racing never hands out chrome balls, so the roulette
+            // leaves them out too. The spin is re-spread over the
             // remaining icons so that it still stops on the rolled pickup.
             static const long boatPickups[] = {
                 PICKUP_TYPE_SHOCKWAVE, PICKUP_TYPE_FIREWORK, PICKUP_TYPE_FIREWORKPACK,
                 PICKUP_TYPE_PUTTYBOMB, PICKUP_TYPE_WATERBOMB, PICKUP_TYPE_ELECTROPULSE,
-                PICKUP_TYPE_TURBO,     PICKUP_TYPE_CLONE,    PICKUP_TYPE_GLOBAL,
+                PICKUP_TYPE_OILSLICK,  PICKUP_TYPE_TURBO,    PICKUP_TYPE_CLONE,
+                PICKUP_TYPE_GLOBAL,
             };
             const long count = sizeof(boatPickups) / sizeof(boatPickups[0]);
             const long dest = NearestInt(PLR_LocalPlayer->PickupCycleDest);

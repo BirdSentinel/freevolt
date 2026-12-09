@@ -33,6 +33,7 @@
 #include "input/fr_input_device.h"
 #include "object/fr_object_factory.h"
 #include "object/fr_object_train_route.h"
+#include "object/fr_object_weapons.h"
 
 //
 // Global function prototypes
@@ -532,6 +533,36 @@ static void FrApplyBoatImpulses(OBJECT* carObj, long powered) {
     const REAL dt = TimeStep;
     const long assisted = powered && FrBoatAssistEnabled(player);
 
+    // Oil slicks: while the hull is in a slick the effect ramps up fast;
+    // after leaving it fades back over three seconds,
+    // so the boat only slowly accelerates back to its original speed.
+    FrBoatState& boatState = FrBoatStateFor(car);
+    long inOil = FALSE;
+    for (long iOil = 0; iOil < OilSlickCount; ++iOil) {
+        const REAL dx = OilSlickList[iOil].X - centre->Pos.v[X];
+        if (abs(dx) > OilSlickList[iOil].Radius)
+            continue;
+        const REAL dz = OilSlickList[iOil].Z - centre->Pos.v[Z];
+        if (abs(dz) > OilSlickList[iOil].Radius)
+            continue;
+        if (dx * dx + dz * dz > OilSlickList[iOil].SquaredRadius)
+            continue;
+        if (centre->Pos.v[Y] < OilSlickList[iOil].Ymin || centre->Pos.v[Y] > OilSlickList[iOil].Ymax)
+            continue;
+        inOil = TRUE;
+        break;
+    }
+    if (inOil) {
+        boatState.oilFactor += dt / Real(0.15);
+        if (boatState.oilFactor > 1)
+            boatState.oilFactor = 1;
+    } else {
+        boatState.oilFactor -= dt / Real(3);
+        if (boatState.oilFactor < 0)
+            boatState.oilFactor = 0;
+    }
+    const REAL oilFactor = boatState.oilFactor;
+
     // Propeller
     const REAL drive = powered ? 2000 * (assisted ? FrBoatAssist::Thrust : 1) * car->EngineVolt * dt *
                                      abs(mat->m[UY])
@@ -546,8 +577,10 @@ static void FrApplyBoatImpulses(OBJECT* carObj, long powered) {
     ScalarVecPlusScalarVec(drive, &mat->mv[L], lateral, &mat->mv[R], &impulse);
 
     // Limit the next horizontal speed to the boat's top speed, including the
-    // impulses already queued this step.
-    const REAL topSpeed = car->TopSpeed;
+    // impulses already queued this step. An oil slick caps it at a third:
+    // since the clamp is a hard speed limit, the sinking cap actively brakes
+    // the boat and the rising cap meters its recovery.
+    const REAL topSpeed = car->TopSpeed * (1 - Real(0.65) * oilFactor);
     if (centre->InvMass > 0 && topSpeed > 0) {
         const REAL x = centre->Vel.v[X] + (centre->Impulse.v[X] + impulse.v[X]) * centre->InvMass;
         const REAL z = centre->Vel.v[Z] + (centre->Impulse.v[Z] + impulse.v[Z]) * centre->InvMass;

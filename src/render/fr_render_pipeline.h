@@ -344,6 +344,8 @@ extern void DrawFacingPoly(FrVector3* pos, FACING_POLY* poly, long semi, float z
 extern void DrawFacingPolyRotMirror(FrVector3* pos, FrMatrix3* mat, FACING_POLY* poly, long semi,
                                     float zbias);
 extern void DrawFacingPolyRot(FrVector3* pos, FrMatrix3* mat, FACING_POLY* poly, long semi, float zbias);
+extern void FrDrawClippedEffectQuad(const FrVector3* corners, FrMatrix3* matrix, FrVector3* translation,
+                                    FACING_POLY* poly, long semi, float zbias, long fogEnabled);
 extern void InitRenderStates(void);
 extern void SetNearFar(REAL n, REAL f);
 extern void SetFogVars(REAL fogstart, REAL vertstart, REAL vertend);

@@ -151,15 +151,15 @@ long SelectPickupForRoll(long position, long computer, long roll) {
     }
     long previous = 0, c;
     if (FrBoatRacingActive()) {
-        // Oil slicks and chrome balls make no sense on water: re-spread the
-        // roll over the remaining weapons, keeping their relative weights.
+        // Chrome balls make no sense on water: re-spread the roll over the
+        // remaining weapons, keeping their relative weights.
         long weight[PICKUP_NTYPES - 1], total = 0;
         for (c = 0; c < PICKUP_NTYPES - 1; ++c) {
             const long cumulative = PickupWeightPos[pos][c];
             weight[c] = cumulative > previous ? cumulative - previous : 0;
             if (cumulative > previous)
                 previous = cumulative;
-            if (c == PICKUP_TYPE_OILSLICK || c == PICKUP_TYPE_CHROMEBALL)
+            if (c == PICKUP_TYPE_CHROMEBALL)
                 weight[c] = 0;
             total += weight[c];
         }

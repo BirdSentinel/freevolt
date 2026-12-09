@@ -34,6 +34,7 @@ extern void FrSetModelDeformation(const FrVector3*, float, float, float, float);
 #include "race/fr_race_replay.h"
 #include "render/fr_render_lighting.h"
 #include "object/fr_object_pickups.h"
+#include "race/fr_race_boat.h"
 #include "ui/fr_ui_title_screen.h"
 
 #include "sound/fr_sound_effect_engine.h"
@@ -782,6 +783,26 @@ long InitOilSlick(OBJECT* obj, FrObjectInitArg* flags) {
         oil->LandHeight = vec.v[Y];
 
     oil->MaxSize = (REAL)flags[1];
+
+    // Boat Racing: a slick dropped over water floats on the surface instead of
+    // sinking to the bottom, and spreads wider than on tarmac.
+    oil->Floating = FALSE;
+    if (FrBoatRacingActive()) {
+        const FrVector3& p = obj->body.Centre.Pos;
+        for (OBJECT* water = NextObjectOfType(OBJ_ObjectHead, OBJECT_TYPE_WATERBOX); water;
+             water = NextObjectOfType(water->next, OBJECT_TYPE_WATERBOX)) {
+            auto* box = static_cast<WATERBOX_OBJ*>(water->Data);
+            if (!box || !water->aihandler)
+                continue;
+            if (p.v[X] >= box->Box.Xmin && p.v[X] <= box->Box.Xmax && p.v[Z] >= box->Box.Zmin &&
+                p.v[Z] <= box->Box.Zmax && box->Box.Ymin < oil->LandHeight) {
+                oil->Floating = TRUE;
+                oil->LandHeight = box->Box.Ymin;
+                oil->MaxSize *= 2.25f;
+                break;
+            }
+        }
+    }
 
     // No collision
 
@@ -2615,7 +2636,10 @@ void OilSlickHandler(OBJECT* obj) {
             RotVector(&mat, &v2, &oil->Vel[2]);
             RotVector(&mat, &v3, &oil->Vel[3]);
 
-            SetVector(&pos, obj->body.Centre.Pos.v[X], oil->LandHeight - 32.0f, obj->body.Centre.Pos.v[Z]);
+            // Terrain slicks start high enough for the shadow projection;
+            // floating slicks sit right on the water surface.
+            const REAL slickY = oil->LandHeight - (oil->Floating ? 2.0f : 32.0f);
+            SetVector(&pos, obj->body.Centre.Pos.v[X], slickY, obj->body.Centre.Pos.v[Z]);
 
             SetVector(&v0, -OILSLICK_MIN_SIZE, 0, OILSLICK_MIN_SIZE);
             SetVector(&v1, OILSLICK_MIN_SIZE, 0, OILSLICK_MIN_SIZE);
@@ -2641,11 +2665,15 @@ void OilSlickHandler(OBJECT* obj) {
         for (i = 0; i < 4; i++) {
             CopyVec(&oil->Vel[i], &vel);
 
-            SetVector(&vec, oil->Pos[i].v[X], oil->Pos[i].v[Y] + 1024, oil->Pos[i].v[Z]);
-            LineOfSightDist(&oil->Pos[i], &vec, &time, &plane);
-            if (time > 0.0f && time < 1.0f) {
-                vel.v[X] += plane->v[X] * 2.0f;
-                vel.v[Z] += plane->v[Z] * 2.0f;
+            // Floating slicks spread evenly over the water; the terrain probe
+            // would only deform them towards the bottom below.
+            if (!oil->Floating) {
+                SetVector(&vec, oil->Pos[i].v[X], oil->Pos[i].v[Y] + 1024, oil->Pos[i].v[Z]);
+                LineOfSightDist(&oil->Pos[i], &vec, &time, &plane);
+                if (time > 0.0f && time < 1.0f) {
+                    vel.v[X] += plane->v[X] * 2.0f;
+                    vel.v[Z] += plane->v[Z] * 2.0f;
+                }
             }
 
             VecPlusEqScalarVec(&oil->Pos[i], mul, &vel);
@@ -2659,8 +2687,14 @@ void OilSlickHandler(OBJECT* obj) {
             OilSlickList[OilSlickCount].Radius = oil->Size;
             OilSlickList[OilSlickCount].SquaredRadius = oil->Size * oil->Size;
 
-            OilSlickList[OilSlickCount].Ymin = oil->Ymin - COLL_EPSILON;
-            OilSlickList[OilSlickCount].Ymax = oil->Ymax + COLL_EPSILON;
+            if (oil->Floating) {
+                // Boats test their hull centre, which rides above the surface.
+                OilSlickList[OilSlickCount].Ymin = oil->LandHeight - 96.0f - COLL_EPSILON;
+                OilSlickList[OilSlickCount].Ymax = oil->LandHeight + 64.0f + COLL_EPSILON;
+            } else {
+                OilSlickList[OilSlickCount].Ymin = oil->Ymin - COLL_EPSILON;
+                OilSlickList[OilSlickCount].Ymax = oil->Ymax + COLL_EPSILON;
+            }
 
             OilSlickCount++;
         }
@@ -3525,6 +3559,7 @@ void RenderOilSlick(OBJECT* obj) {
     // on floor
 
     else {
+        long semi;
         if (BlendSubtract) {
             if (oil->Age < 28.0f) {
                 rgb = 0xffffff;
@@ -3532,10 +3567,7 @@ void RenderOilSlick(OBJECT* obj) {
                 FTOL((30.0f - oil->Age) * 127, rgb);
                 rgb |= (rgb << 8) | (rgb << 16);
             }
-
-            DrawShadow(&oil->Pos[0], &oil->Pos[1], &oil->Pos[2], &oil->Pos[3], 130.0f / 256.0f,
-                       66.0f / 256.0f, 60.0f / 256.0f, 60.0f / 256.0f, rgb, -2.0f, 256.0f, 2, TPAGE_FX1,
-                       &box);
+            semi = 2;
         } else {
             if (oil->Age < 28.0f) {
                 rgb = 0xf0000000;
@@ -3543,14 +3575,27 @@ void RenderOilSlick(OBJECT* obj) {
                 FTOL((30.0f - oil->Age) * 120, rgb);
                 rgb <<= 24;
             }
-
-            DrawShadow(&oil->Pos[0], &oil->Pos[1], &oil->Pos[2], &oil->Pos[3], 130.0f / 256.0f,
-                       66.0f / 256.0f, 60.0f / 256.0f, 60.0f / 256.0f, rgb, -2.0f, 256.0f, 0, TPAGE_FX1,
-                       &box);
+            semi = 0;
         }
 
-        oil->Ymin = box.Ymin - 1.0f;
-        oil->Ymax = box.Ymax + 1.0f;
+        if (oil->Floating) {
+            // Boat Racing: the slick rides the water surface, so it is drawn
+            // flat at its corners instead of projected down onto the terrain.
+            FACING_POLY flat;
+            flat.U = 130.0f / 256.0f;
+            flat.V = 66.0f / 256.0f;
+            flat.Usize = flat.Vsize = 60.0f / 256.0f;
+            flat.Tpage = TPAGE_FX1;
+            flat.RGB = rgb;
+            FrDrawClippedEffectQuad(oil->Pos, &ViewMatrixScaled, &ViewTransScaled, &flat, semi, 0, TRUE);
+        } else {
+            DrawShadow(&oil->Pos[0], &oil->Pos[1], &oil->Pos[2], &oil->Pos[3], 130.0f / 256.0f,
+                       66.0f / 256.0f, 60.0f / 256.0f, 60.0f / 256.0f, rgb, -2.0f, 256.0f, semi,
+                       TPAGE_FX1, &box);
+
+            oil->Ymin = box.Ymin - 1.0f;
+            oil->Ymax = box.Ymax + 1.0f;
+        }
     }
 }
 

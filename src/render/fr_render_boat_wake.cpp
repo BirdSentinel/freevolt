@@ -36,6 +36,7 @@ struct WakeSample {
     BOUNDING_BOX water;
     float age, strength, width, speed;
     float distance; // travelled along the lane, for the foam texture
+    float oil;      // oil slick tint of the boat when the sample was emitted
     long joined;    // connects to the previous sample of the lane
 };
 
@@ -123,6 +124,7 @@ long makeSample(FrCar* car, int side, float ago, WakeSample& s) {
     s.width = beam * (side ? 0.24f : 0.32f);
     s.age = 0;
     s.speed = speed;
+    s.oil = float(state.oilFactor);
     return TRUE;
 }
 
@@ -313,8 +315,20 @@ void buildRow(const WakeSample& s, int side, WakeRow& row) {
         FrAlignDecal(v);
         const float visibility = FrDecalVisibility(1.f / v.rhw, RenderSettings.FarClip);
         const unsigned a = unsigned(255 * std::min(1.0f, alpha * crest * edge * visibility * 1.15f));
-        const unsigned r = unsigned(255 * shade * 0.92f), g = unsigned(255 * shade * 0.97f),
-                       b = unsigned(255 * shade);
+        float rf = shade * 0.92f, gf = shade * 0.97f, bf = shade;
+        if (s.oil > 0.001f) {
+            // Oil sheen: a dark, faintly iridescent tint that replaces the
+            // bright foam in proportion to the boat's oil slick effect.
+            const float shimmer = 0.5f + 0.5f * std::sin(s.distance * 0.045f + across * 1.5f);
+            const float oilR = 0.09f + 0.10f * shimmer;
+            const float oilG = 0.07f + 0.05f * shimmer;
+            const float oilB = 0.13f + 0.12f * (1 - shimmer);
+            rf += (oilR - rf) * s.oil;
+            gf += (oilG - gf) * s.oil;
+            bf += (oilB - bf) * s.oil;
+        }
+        const unsigned r = unsigned(255 * std::min(1.0f, rf)), g = unsigned(255 * std::min(1.0f, gf)),
+                       b = unsigned(255 * std::min(1.0f, bf));
         v.color = (a << 24) | (r << 16) | (g << 8) | b;
         // Foam slides back and churns slowly as the wake ages.
         v.tu = across * (side ? 0.6f : 0.9f) + s.distance * 0.002f;

@@ -218,6 +218,9 @@ typedef struct {
 typedef struct {
     long Mode;
     REAL Age, LandHeight, Size, MaxSize, Ymin, Ymax;
+    // Boat Racing: the slick floats flat on the water surface instead of
+    // projecting onto the terrain below.
+    long Floating;
     FrVector3 Pos[4], Vel[4];
 } OILSLICK_OBJ;
 
