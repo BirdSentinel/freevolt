@@ -14,9 +14,12 @@
 #include <cmath>
 #include <vector>
 #include "race/fr_race_boat_runtime.h"
+#include "object/fr_object_factory.h"
+#include "object/fr_object_weapons.h"
 #include "render/fr_render_canvas.h"
 #include "render/fr_render_decal_projection.h"
 #include "render/fr_render_frame.h"
+#include "render/fr_render_pipeline.h"
 #include "render/fr_render_textures.h"
 #include "system/fr_system_graphics_device.h"
 // The engine headers define min/max/abs macros that break std::min/std::max.
@@ -45,6 +48,7 @@ struct WakeLane {
     int side = 0;
     int head = 0;  // index of the newest sample
     int count = 0; // number of live samples
+    long broken = FALSE; // the trail was interrupted: do not join the next sample
     WakeSample samples[kSampleCount];
 };
 
@@ -67,6 +71,7 @@ WakeLane* laneFor(const void* owner, int side) {
     freeLane->owner = owner;
     freeLane->side = side;
     freeLane->head = freeLane->count = 0;
+    freeLane->broken = FALSE;
     return freeLane;
 }
 
@@ -97,6 +102,67 @@ void horizontalRight(const FrMatrix3& mat, FrVector3* right) {
         SetVec(right, 1, 0, 0);
 }
 
+// The visible water mesh sits a few units below the physical surface (Y is
+// down): the hull meets the water there.
+constexpr float kHullWaterline = 6.0f;
+
+// Where one side of the hull meets the water, in body-local coordinates: the
+// crossing of the hull mesh with the water plane on that side, nearest the bow
+// shoulder. Returns FALSE when that side is out of the water (the hull heels
+// over in a turn and the side lifts clear), so no trail is drawn there.
+// Sets *found = FALSE when the hull mesh is not available.
+long sideWaterline(FrCar* car, int side, float waterY, FrVector3* out, long* found) {
+    *found = FALSE;
+    const MODEL* model = car->Models ? car->Models->Body : nullptr;
+    if (!model || !model->PolyPtr || model->PolyNum <= 0)
+        return FALSE;
+    *found = TRUE;
+    const PARTICLE& centre = car->Body->Centre;
+    const FrMatrix3& mat = centre.WMatrix;
+    const BBOX& hull = car->Body->CollSkin.TightBBox;
+    const float midX = float(hull.XMin + hull.XMax) * 0.5f;
+    const float halfBeam = std::max(1.0f, float(hull.XMax - hull.XMin) * 0.5f);
+    const float station = float(hull.ZMin + (hull.ZMax - hull.ZMin) * 0.85f);
+    const FrVector3& offset = car->BodyOffset;
+    auto local = [&](const MODEL_VERTEX* v, float* l) {
+        l[0] = float(v->x + offset.v[X]);
+        l[1] = float(v->y + offset.v[Y]);
+        l[2] = float(v->z + offset.v[Z]);
+        // depth below the water, > 0 when submerged (Y is down)
+        return float(centre.Pos.v[Y]) + l[0] * float(mat.mv[R].v[Y]) + l[1] * float(mat.mv[U].v[Y]) +
+               l[2] * float(mat.mv[L].v[Y]) - waterY;
+    };
+    float best = -1e30f;
+    for (int i = 0; i < model->PolyNum; ++i) {
+        const MODEL_POLY& poly = model->PolyPtr[i];
+        const MODEL_VERTEX* corners[4] = {poly.v0, poly.v1, poly.v2, poly.v3};
+        const int n = (poly.Type & POLY_QUAD) && poly.v3 ? 4 : 3;
+        for (int e = 0; e < n; ++e) {
+            const MODEL_VERTEX* va = corners[e];
+            const MODEL_VERTEX* vb = corners[(e + 1) % n];
+            if (!va || !vb)
+                continue;
+            float la[3], lb[3];
+            const float da = local(va, la), db = local(vb, lb);
+            if ((da > 0) == (db > 0))
+                continue;
+            const float t = da / (da - db);
+            const float p[3] = {la[0] + t * (lb[0] - la[0]), la[1] + t * (lb[1] - la[1]), la[2] + t * (lb[2] - la[2])};
+            const float across = side * (p[0] - midX);
+            // Near the keel the crossing belongs to a side lifted out of the
+            // water, not to its flank.
+            if (across < 0.3f * halfBeam)
+                continue;
+            const float score = across - 1.5f * std::fabs(p[2] - station);
+            if (score > best) {
+                best = score;
+                SetVec(out, p[0], p[1], p[2]);
+            }
+        }
+    }
+    return best > -1e29f;
+}
+
 // A wake sample at a hull origin, as it was `ago` seconds earlier.
 long makeSample(FrCar* car, int side, float ago, WakeSample& s) {
     const FrBoatState& state = FrBoatStateFor(car);
@@ -106,7 +172,43 @@ long makeSample(FrCar* car, int side, float ago, WakeSample& s) {
     const float speed = std::sqrt(centre.Vel.v[X] * centre.Vel.v[X] + centre.Vel.v[Z] * centre.Vel.v[Z]);
     const float strength = std::min(1.0f, speed / 900.0f);
     s = WakeSample{};
-    s.pos = toWorld(mat, centre.Pos, wakeOrigin(hull, side));
+    // Keep the trail on the hull's waterline: when the bow (or, reversing,
+    // the stern) rides up, or the hull heels over, its origin can lift out of
+    // the water. Slide it along the hull to where the hull meets the water,
+    // so the stripes stay attached to the body instead of starting in mid air.
+    FrVector3 local = wakeOrigin(hull, side);
+    long meshFound = FALSE;
+    if (side) {
+        // Side trails start exactly where the hull flank meets the water.
+        FrVector3 waterline;
+        const long inWater = sideWaterline(car, side, float(state.waterSurface) + kHullWaterline, &waterline, &meshFound);
+        if (meshFound && !inWater)
+            return FALSE;
+        if (meshFound)
+            local = waterline;
+    }
+    auto worldY = [&](const FrVector3& l) {
+        return centre.Pos.v[Y] + l.v[X] * mat.mv[R].v[Y] + l.v[Y] * mat.mv[U].v[Y] + l.v[Z] * mat.mv[L].v[Y];
+    };
+    float gap = meshFound ? 0.0f : float(state.waterSurface) - worldY(local); // > 0: above the water, Y is down
+    if (gap > 0 && std::fabs(mat.mv[L].v[Y]) > 0.02f) {
+        const float maxShift = 0.6f * float(hull.ZMax - hull.ZMin);
+        const float dz = std::max(-maxShift, std::min(maxShift, gap / float(mat.mv[L].v[Y])));
+        // only towards the middle of the hull
+        if (dz * local.v[Z] < 0) {
+            local.v[Z] += dz;
+            gap = float(state.waterSurface) - worldY(local);
+        }
+    }
+    if (gap > 0 && side && std::fabs(mat.mv[R].v[Y]) > 0.02f) {
+        float dx = gap / float(mat.mv[R].v[Y]);
+        if (dx * local.v[X] < 0) {
+            if (std::fabs(dx) > std::fabs(local.v[X]) * 0.8f)
+                dx = -local.v[X] * 0.8f;
+            local.v[X] += dx;
+        }
+    }
+    s.pos = toWorld(mat, centre.Pos, local);
     VecPlusEqScalarVec(&s.pos, -ago, &centre.Vel);
     if (s.pos.v[X] < state.water.Xmin || s.pos.v[X] > state.water.Xmax || s.pos.v[Z] < state.water.Zmin ||
         s.pos.v[Z] > state.water.Zmax)
@@ -156,9 +258,12 @@ void emitBoatWake(FrCar* car) {
             if (!lane)
                 continue;
             WakeSample s;
-            if (!makeSample(car, side, state.wakeTime, s))
+            if (!makeSample(car, side, state.wakeTime, s)) {
+                lane->broken = TRUE;
                 continue;
-            s.joined = state.wakeActive && lane->count > 0;
+            }
+            s.joined = state.wakeActive && lane->count > 0 && !lane->broken;
+            lane->broken = FALSE;
             s.distance = 0;
             if (s.joined) {
                 const WakeSample& last = lane->samples[lane->head];
@@ -262,6 +367,69 @@ float viewZ(const FrVector3& p) {
     return p.v[X] * ViewMatrix.m[RZ] + p.v[Y] * ViewMatrix.m[UZ] + p.v[Z] * ViewMatrix.m[LZ] + ViewTrans.v[Z];
 }
 
+// Horizontal footprints of the boats' hulls this frame. Wake geometry under
+// a hull would poke through its sides and bottom (the ridge stands well
+// above the water), so it is flattened and faded out there.
+struct HullFootprint {
+    float px, pz;             // hull centre
+    float rx, rz, fx, fz;     // horizontal right and forward axes
+    float xMin, xMax, zMin, zMax;
+};
+constexpr int kMaxFootprints = 16;
+HullFootprint footprints[kMaxFootprints];
+int footprintCount = 0;
+
+void collectHullFootprints() {
+    footprintCount = 0;
+    for (FrPlayer* player = PLR_PlayerHead; player && footprintCount < kMaxFootprints; player = player->next) {
+        FrCar* car = &player->car;
+        if (player->type == PLAYER_NONE || !car->Body || !FrIsBoatCar(car->CarType))
+            continue;
+        const PARTICLE& centre = car->Body->Centre;
+        const FrMatrix3& mat = centre.WMatrix;
+        HullFootprint& f = footprints[footprintCount++];
+        f.px = float(centre.Pos.v[X]);
+        f.pz = float(centre.Pos.v[Z]);
+        FrVector3 right;
+        horizontalRight(mat, &right);
+        f.rx = float(right.v[X]);
+        f.rz = float(right.v[Z]);
+        // forward is the right axis turned a quarter round the vertical, signed
+        // to match the hull's own forward axis
+        const float sign = right.v[X] * mat.mv[L].v[Z] - right.v[Z] * mat.mv[L].v[X] >= 0 ? 1.0f : -1.0f;
+        f.fx = -f.rz * sign;
+        f.fz = f.rx * sign;
+        const MODEL* model = car->Models ? car->Models->Body : nullptr;
+        if (model && model->VertNum > 0) {
+            f.xMin = float(model->Xmin + car->BodyOffset.v[X]);
+            f.xMax = float(model->Xmax + car->BodyOffset.v[X]);
+            f.zMin = float(model->Zmin + car->BodyOffset.v[Z]);
+            f.zMax = float(model->Zmax + car->BodyOffset.v[Z]);
+        } else {
+            const BBOX& hull = car->Body->CollSkin.TightBBox;
+            f.xMin = float(hull.XMin);
+            f.xMax = float(hull.XMax);
+            f.zMin = float(hull.ZMin);
+            f.zMax = float(hull.ZMax);
+        }
+    }
+}
+
+// 0 inside a hull, rising to 1 just outside its sides.
+float hullClearance(const FrVector3& p) {
+    float clear = 1;
+    for (int i = 0; i < footprintCount; ++i) {
+        const HullFootprint& f = footprints[i];
+        const float dx = float(p.v[X]) - f.px, dz = float(p.v[Z]) - f.pz;
+        const float lx = dx * f.rx + dz * f.rz;
+        const float lz = dx * f.fx + dz * f.fz;
+        const float outside = std::max(std::max(f.xMin - lx, lx - f.xMax), std::max(f.zMin - lz, lz - f.zMax));
+        if (outside < 6)
+            clear = std::min(clear, smooth01((outside + 2) / 8));
+    }
+    return clear;
+}
+
 // One cross-section of the wave: a raised, lit ridge with foam on its crest.
 void buildRow(const WakeSample& s, int side, WakeRow& row) {
     row.visible = FALSE;
@@ -294,9 +462,11 @@ void buildRow(const WakeSample& s, int side, WakeRow& row) {
     const float light[3] = {0.35f, -0.85f, 0.4f};
     for (int j = 0; j <= kCrossSteps; ++j) {
         const float across = -1.0f + 2.0f * j / kCrossSteps;
-        const float height = amplitude * profile[j];
         FrVector3 p;
         VecPlusScalarVec(&centre, across * width, &s.right, &p);
+        // Flatten and fade the ridge where it would run under a hull.
+        const float clear = hullClearance(p);
+        const float height = amplitude * profile[j] * clear;
         p.v[Y] -= height;
         if (viewZ(p) < RenderSettings.NearClip || viewZ(p) >= RenderSettings.FarClip)
             return;
@@ -314,7 +484,7 @@ void buildRow(const WakeSample& s, int side, WakeRow& row) {
         RotTransPersVector(&ViewMatrixScaled, &ViewTransScaled, &p, (REAL*)&v);
         FrAlignDecal(v);
         const float visibility = FrDecalVisibility(1.f / v.rhw, RenderSettings.FarClip);
-        const unsigned a = unsigned(255 * std::min(1.0f, alpha * crest * edge * visibility * 1.15f));
+        const unsigned a = unsigned(255 * std::min(1.0f, alpha * crest * edge * visibility * clear * 1.15f));
         float rf = shade * 0.92f, gf = shade * 0.97f, bf = shade;
         if (s.oil > 0.001f) {
             // Oil sheen: a dark, faintly iridescent tint that replaces the
@@ -419,7 +589,9 @@ void FrDrawBoatWakes() {
     SET_TPAGE(-1);
     canvas.texture = foam;
     canvas.wrap = true;
+    canvas.depthTest = true;
 
+    collectHullFootprints();
     // Each lane is one connected strip: sort it as a whole, not per triangle.
     FrSetSceneEffectGrouping(true);
     static WakeRow rows[kSampleCount + 1];
@@ -438,7 +610,7 @@ void FrDrawBoatWakes() {
             const WakeSample& last = newest(lane, 0);
             const float dx = tip.pos.v[X] - last.pos.v[X], dz = tip.pos.v[Z] - last.pos.v[Z];
             tip.distance = last.distance + std::sqrt(dx * dx + dz * dz);
-            tip.joined = TRUE;
+            tip.joined = !lane.broken;
             hasTip = TRUE;
         }
         if (hasTip)
@@ -472,6 +644,319 @@ void FrDrawBoatWakes() {
             fr::drawScreen(fr::Primitive::Triangles, verts.data(), unsigned(indices.size()), indices.data());
     }
     FrSetSceneEffectGrouping(false);
+    canvas.wrap = false;
+    SET_TPAGE(-1);
+    BLEND_ON();
+}
+
+namespace {
+
+// Whirlpool visuals, all drawn flat on (or just below) the water:
+//  - a sunken funnel cone with spiral streaks that spin faster with depth,
+//  - a dark throat disc at the surface hiding the water inside the mouth,
+//  - a churning, pulsing foam lip around the mouth,
+//  - foam spiral arms trailing outwards and spinning into the throat,
+//  - spray flecks thrown around the lip.
+// The pattern is carried by vertex colours on dense polar grids, so the
+// rotation reads clearly even where the foam texture is sparse. Everything for
+// one whirlpool goes out in two draws (untextured dark pass, bubbly foam pass).
+constexpr float kTwoPi = 6.28318531f;
+constexpr int kFunnelSegments = 32;
+constexpr int kFunnelRings = 12;
+constexpr float kFunnelRadius = 150.0f;
+constexpr float kFunnelDepth = 260.0f;
+constexpr int kDiscSegments = 48;
+constexpr int kSpiralArms = 4;
+constexpr int kSprayFlecks = 20;
+constexpr int kFleckSides = 8;
+constexpr float kWaterMeshOffset = 6.0f; // mean downward wave displacement of waterbox world meshes (WATERBOX_SINMUL)
+// Ring radii of the surface grid, as fractions of the mouth radius: dense
+// around the lip where the foam churns, sparse in the throat and the arms.
+constexpr float kDiscRings[] = {0.0f,  0.1f,  0.22f, 0.35f, 0.48f, 0.6f,  0.7f,  0.79f, 0.86f, 0.92f,
+                                0.97f, 1.02f, 1.08f, 1.15f, 1.24f, 1.36f, 1.52f, 1.72f, 1.96f, 2.25f};
+constexpr int kDiscRingCount = int(sizeof(kDiscRings) / sizeof(kDiscRings[0]));
+
+struct FunnelVertex {
+    FrVector3 pos;
+    float tu, tv;
+    unsigned color;
+};
+
+void funnelVert(VERTEX_TEX1& out, const FunnelVertex& in) {
+    FrVector3 p = in.pos;
+    RotTransPersVector(&ViewMatrixScaled, &ViewTransScaled, &p, (REAL*)&out);
+    FrAlignDecal(out);
+    const float visibility = FrDecalVisibility(1.f / out.rhw, RenderSettings.FarClip);
+    const unsigned a = (in.color >> 24) & 0xff;
+    out.color = (unsigned(a * visibility) << 24) | (in.color & 0xffffff);
+    out.tu = in.tu;
+    out.tv = in.tv;
+}
+
+float clamp01(float x) {
+    return x < 0 ? 0 : (x > 1 ? 1 : x);
+}
+
+unsigned packColor(float a, float r, float g, float b) {
+    return (unsigned(255 * clamp01(a)) << 24) | (unsigned(255 * clamp01(r)) << 16) |
+           (unsigned(255 * clamp01(g)) << 8) | unsigned(255 * clamp01(b));
+}
+
+float lerp(float a, float b, float t) {
+    return a + (b - a) * t;
+}
+
+struct WhirlBatch {
+    std::vector<VERTEX_TEX1> verts;
+    std::vector<uint8_t> clipped; // vertex outside the near/far planes
+    std::vector<uint16_t> indices;
+
+    void clear() {
+        verts.clear();
+        clipped.clear();
+        indices.clear();
+    }
+    uint16_t add(float x, float y, float z, float tu, float tv, unsigned color) {
+        // RotTransPersVector clamps vertices behind the camera to Z=1, which
+        // smears their triangles across the whole screen, over everything.
+        // Remember them so their triangles are dropped instead.
+        const float viewZ = x * ViewMatrix.m[RZ] + y * ViewMatrix.m[UZ] + z * ViewMatrix.m[LZ] + ViewTrans.v[Z];
+        clipped.push_back(viewZ < RenderSettings.NearClip || viewZ >= RenderSettings.FarClip);
+        FunnelVertex fv;
+        fv.pos.v[X] = x;
+        fv.pos.v[Y] = y;
+        fv.pos.v[Z] = z;
+        fv.tu = tu;
+        fv.tv = tv;
+        fv.color = color;
+        VERTEX_TEX1 v;
+        funnelVert(v, fv);
+        verts.push_back(v);
+        return uint16_t(verts.size() - 1);
+    }
+    void tri(uint16_t a, uint16_t b, uint16_t c) {
+        if (clipped[a] || clipped[b] || clipped[c])
+            return;
+        const uint16_t t[3] = {a, b, c};
+        indices.insert(indices.end(), t, t + 3);
+    }
+    void quad(uint16_t a, uint16_t b, uint16_t c, uint16_t d) {
+        tri(a, b, c);
+        tri(a, c, d);
+    }
+    // Rings of (segments + 1) vertices laid out one after another from base.
+    void gridIndices(int base, int rings, int segments) {
+        const int stride = segments + 1;
+        for (int ring = 0; ring + 1 < rings; ++ring)
+            for (int j = 0; j < segments; ++j) {
+                const uint16_t a0 = uint16_t(base + ring * stride + j), b0 = uint16_t(a0 + stride);
+                quad(a0, b0, uint16_t(b0 + 1), uint16_t(a0 + 1));
+            }
+    }
+    void draw() {
+        if (!indices.empty())
+            fr::drawScreen(fr::Primitive::Triangles, verts.data(), unsigned(indices.size()), indices.data());
+    }
+};
+
+// Swirl phase at a radius (in mouth radii): the water turns faster towards
+// the centre, and a logarithmic twist winds the pattern into spiral arms.
+float swirlPhase(float r, float age) {
+    return age * 2.4f / (r + 0.3f) - 2.6f * std::log(r + 0.12f);
+}
+
+// 0..1 spiral arm intensity at a polar position, sharpened into thin streaks.
+float spiralArms(float ang, float r, float age, float sharpness) {
+    const float s = 0.5f + 0.5f * std::cos(kSpiralArms * (ang + swirlPhase(r, age)));
+    return std::pow(s, sharpness);
+}
+
+} // namespace
+
+void FrDrawWhirlpools() {
+    // collect the live whirlpools first: nothing to set up when there are none
+    long count = 0;
+    for (OBJECT* obj = OBJ_ObjectHead; obj; obj = obj->next)
+        if (obj->Type == OBJECT_TYPE_WHIRLPOOL && obj->aihandler)
+            ++count;
+    if (!count)
+        return;
+    FrTexture* foam = foamTexture();
+    if (!foam)
+        return;
+
+    auto& canvas = fr::canvasState();
+    BLEND_ALPHA();
+    BLEND_SRC(fr::SourceAlpha);
+    BLEND_DEST(fr::InverseSourceAlpha);
+    ZWRITE_OFF();
+    FOG_OFF();
+    SET_TPAGE(-1);
+    canvas.texture = foam;
+    canvas.wrap = true;
+    const auto savedAlphaModulate = canvas.alphaModulate;
+    FrSetSceneEffectGrouping(true);
+
+    // camera axes in world space, for the camera facing spray flecks
+    FrVector3 camRight, camUp;
+    SetVector(&camRight, ViewMatrix.m[RX], ViewMatrix.m[UX], ViewMatrix.m[LX]);
+    SetVector(&camUp, ViewMatrix.m[RY], ViewMatrix.m[UY], ViewMatrix.m[LY]);
+
+    static WhirlBatch dark, froth;
+
+    for (OBJECT* obj = OBJ_ObjectHead; obj; obj = obj->next) {
+        if (obj->Type != OBJECT_TYPE_WHIRLPOOL || !obj->aihandler)
+            continue;
+        auto* pool = static_cast<WHIRLPOOL_OBJ*>(obj->Data);
+        if (!pool || pool->Strength < 0.01f)
+            continue;
+        // Size and opacity follow the strength separately: the funnel grows
+        // from and contracts to a point while staying solid until it is
+        // nearly gone, instead of fading out at a fixed size.
+        const float size = float(pool->Strength);
+        const float strength = std::min(1.0f, size * 4.0f);
+        const float age = float(pool->Age);
+        const float cx = obj->body.Centre.Pos.v[X];
+        const float cz = obj->body.Centre.Pos.v[Z];
+        const float surface = float(pool->SurfaceY) + kWaterMeshOffset;
+        const float y0 = surface - 0.5f; // on the drawn water, Y is down
+        const float radius = kFunnelRadius * size;
+        if (radius < 2.0f)
+            continue;
+
+        dark.clear();
+        froth.clear();
+
+        // --- Funnel cone below the surface (dark pass) -----------------------
+        // Seen through the water and the throat. Rings shrink and sink deep
+        // into a spiral; streaks spin faster with depth, and the cone fades
+        // out towards its tip so it dissolves into the deep water instead of
+        // ending in a hard dark point.
+        {
+            const int base = int(dark.verts.size());
+            for (int ring = 0; ring <= kFunnelRings; ++ring) {
+                const float f = float(ring) / kFunnelRings;
+                const float rr = radius * (0.92f * std::pow(1.0f - f, 0.7f) + 0.04f);
+                const float y = surface + kFunnelDepth * std::pow(f, 1.3f) * size;
+                const float rf = 1.0f - f;
+                for (int j = 0; j <= kFunnelSegments; ++j) {
+                    const float ang = float(j) / kFunnelSegments * kTwoPi;
+                    const float streak = spiralArms(ang, rr / radius, age * (1.0f + 1.5f * f), 3.0f);
+                    const float light = 0.12f + 0.55f * rf * rf + 0.35f * streak * rf;
+                    const float fadeDeep = std::pow(rf, 2.0f);
+                    const unsigned color =
+                        packColor(0.8f * fadeDeep * strength, 0.25f * light, 0.55f * light, 0.85f * light);
+                    dark.add(cx + rr * std::cos(ang), y, cz + rr * std::sin(ang),
+                             float(j) / kFunnelSegments * 3.0f + age * (0.9f + 2.0f * f), f * 2.0f + age * 0.5f,
+                             color);
+                }
+            }
+            dark.gridIndices(base, kFunnelRings + 1, kFunnelSegments);
+        }
+
+        // --- Surface grid: dark throat (dark pass) + foam (froth pass) -------
+        {
+            const int darkBase = int(dark.verts.size());
+            const int frothBase = int(froth.verts.size());
+            for (int ring = 0; ring < kDiscRingCount; ++ring) {
+                const float r = kDiscRings[ring];
+                for (int j = 0; j <= kDiscSegments; ++j) {
+                    const float ang = float(j) / kDiscSegments * kTwoPi;
+                    const float phase = swirlPhase(r, age);
+                    // the lip and the arms heave and pulse with the churning
+                    const float wobble = r > 0.6f
+                                             ? 1.0f + 0.05f * std::sin(3.0f * (ang + phase) + age * 4.0f) +
+                                                   0.03f * std::sin(7.0f * ang - age * 5.3f)
+                                             : 1.0f;
+                    const float rr = radius * r * wobble;
+                    const float px = cx + rr * std::cos(ang), pz = cz + rr * std::sin(ang);
+                    const float arms = spiralArms(ang, r, age, 2.5f);
+
+                    // Dark throat: near black at the centre, deep blue at the
+                    // mouth, fading out past the lip so the depression blends
+                    // into the water. Faint inflowing streaks show the spin.
+                    const float throat = 1.0f - smooth01((r - 0.75f) / 0.6f);
+                    const float depthTint = 1.0f - smooth01(r / 0.95f);
+                    const float streakIn = r < 0.95f ? 0.18f * spiralArms(ang, r, age, 4.0f) * r : 0.0f;
+                    const float dr = lerp(0.10f, 0.012f, depthTint) + streakIn * 0.6f;
+                    const float dg = lerp(0.26f, 0.03f, depthTint) + streakIn * 0.8f;
+                    const float db = lerp(0.40f, 0.07f, depthTint) + streakIn;
+                    const float darkAlpha = (r < 0.95f ? lerp(0.62f, 0.98f, depthTint) : 0.62f) * throat * strength;
+                    dark.add(px, y0, pz, (ang + phase) / kTwoPi * 3.0f, r * 1.5f + age * 0.7f,
+                             packColor(darkAlpha, dr, dg, db));
+
+                    // Foam: a bright churning lip around the mouth, spiral arms
+                    // trailing outwards, and thin streaks pulled into the throat.
+                    const float lipD = (r - 1.0f) / 0.11f;
+                    const float lip = std::exp(-lipD * lipD) *
+                                      (0.7f + 0.3f * std::sin(5.0f * (ang + phase) - age * 6.0f));
+                    const float armFade = smooth01((r - 0.85f) / 0.2f) * (1.0f - smooth01((r - 1.1f) / 1.0f));
+                    const float armFoam = arms * armFade * 0.95f;
+                    const float inFoam = r < 0.95f ? std::pow(arms, 2.0f) * 0.45f * r * r : 0.0f;
+                    const float foamAlpha = std::max(lip, std::max(armFoam, inFoam)) * strength;
+                    const float glow = 0.85f + 0.15f * lip;
+                    froth.add(px, y0 - 0.3f, pz, (ang + phase) / kTwoPi * 4.0f,
+                              r * 2.2f + age * 0.9f, packColor(foamAlpha, 0.9f * glow, 0.96f * glow, glow));
+                }
+            }
+            dark.gridIndices(darkBase, kDiscRingCount, kDiscSegments);
+            froth.gridIndices(frothBase, kDiscRingCount, kDiscSegments);
+        }
+
+        // --- Spray flecks thrown around the lip (dark pass) ------------------
+        // Each fleck orbits with the lip, hops up off the water and falls back
+        // in a loop, desynchronised by its index. They are soft round blobs:
+        // a fan whose alpha falls to zero at the rim, drawn without the foam
+        // texture's alpha so they never show square edges.
+        if (strength > 0.2f) {
+            for (int i = 0; i < kSprayFlecks; ++i) {
+                const float seed = float(i) * 0.618034f;
+                const float cycle = 0.9f + 0.5f * (seed - std::floor(seed));
+                float life = age / cycle + seed * 3.7f;
+                life -= std::floor(life);
+                const float ang = seed * kTwoPi * 5.0f + age * 2.4f / 1.3f + life * 0.9f;
+                const float rr = radius * (0.98f + 0.22f * life);
+                const float hop = std::sin(life * 3.14159265f);
+                const float fleck = (2.5f + 4.0f * (1.0f - life)) * (0.4f + 0.6f * size);
+                FrVector3 c;
+                SetVector(&c, cx + rr * std::cos(ang), y0 - 18.0f * hop * size, cz + rr * std::sin(ang));
+                const float tu = 0.37f * float(i % 7), tv = 0.29f * float(i % 5);
+                const uint16_t centre = dark.add(c.v[X], c.v[Y], c.v[Z], tu, tv,
+                                                 packColor(0.75f * hop * strength, 0.93f, 0.97f, 1.0f));
+                const unsigned rim = packColor(0.0f, 0.93f, 0.97f, 1.0f);
+                uint16_t first = 0, prev = 0;
+                for (int k = 0; k <= kFleckSides; ++k) {
+                    const float a = float(k % kFleckSides) / kFleckSides * kTwoPi;
+                    const float sx = std::cos(a) * fleck, sy = std::sin(a) * fleck;
+                    const uint16_t idx =
+                        k < kFleckSides
+                            ? dark.add(c.v[X] + camRight.v[X] * sx + camUp.v[X] * sy,
+                                       c.v[Y] + camRight.v[Y] * sx + camUp.v[Y] * sy,
+                                       c.v[Z] + camRight.v[Z] * sx + camUp.v[Z] * sy, tu, tv, rim)
+                            : first;
+                    if (k == 0)
+                        first = idx;
+                    else
+                        dark.tri(centre, prev, idx);
+                    prev = idx;
+                }
+            }
+        }
+
+        // The dark pass is untextured: with alpha modulation off the shader
+        // would take the alpha from the texture alone and ignore every vertex
+        // alpha fade (the cone tip, the throat edge, the soft flecks), while
+        // the sparse bubble alpha of the foam texture would wash it out. The
+        // foam pass keeps the texture for its bubbles.
+        canvas.alphaModulate = true;
+        canvas.texture = nullptr;
+        dark.draw();
+        canvas.texture = foam;
+        froth.draw();
+    }
+
+    FrSetSceneEffectGrouping(false);
+    canvas.alphaModulate = savedAlphaModulate;
     canvas.wrap = false;
     SET_TPAGE(-1);
     BLEND_ON();

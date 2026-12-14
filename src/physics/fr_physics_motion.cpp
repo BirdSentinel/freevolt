@@ -568,7 +568,9 @@ static void FrApplyBoatImpulses(OBJECT* carObj, long powered) {
                                      abs(mat->m[UY])
                                : ZERO;
     // Keel: clamp the grip impulse so it cancels, never reverses, the drift.
-    REAL grip = assisted ? 5 * FrBoatAssist::Grip * dt : 5 * dt;
+    // Players get a firmer keel, so the hull carves through turns instead of
+    // sliding flat across the water.
+    REAL grip = assisted ? 5 * FrBoatAssist::Grip * dt : 8 * dt;
     if (grip > centre->Mass)
         grip = centre->Mass;
     const REAL lateral = -grip * VecDotVec(&mat->mv[R], &centre->Vel);
@@ -592,19 +594,95 @@ static void FrApplyBoatImpulses(OBJECT* carObj, long powered) {
         }
     }
 
-    // Buoyancy
+    // Whirlpool shove. Added after the top speed clamp on purpose: the
+    // cyclone must be able to throw a boat around even at full speed.
+    impulse.v[X] += boatState.whirlPushX;
+    impulse.v[Z] += boatState.whirlPushZ;
+    boatState.whirlPushX = 0;
+    boatState.whirlPushZ = 0;
+
+    // Buoyancy. A whirlpool dragging the boat under shifts the target depth
+    // down, so the critically damped float actively pulls the hull below the
+    // surface; the shift decays away once the cyclone lets go.
+    boatState.whirlSink -= Real(400) * dt;
+    if (boatState.whirlSink < 0)
+        boatState.whirlSink = 0;
     impulse.v[Y] += FrBoatBuoyancyImpulse(body->CollSkin.TightBBox, *mat, centre->Pos.v[Y], centre->Vel.v[Y],
-                                          FrBoatStateFor(car).waterSurface, centre->Mass, FLD_Gravity, dt);
+                                          FrBoatStateFor(car).waterSurface + boatState.whirlSink, centre->Mass,
+                                          FLD_Gravity, dt);
     ApplyParticleImpulse(centre, &impulse);
 
     // Rudder. CPU rudders bypass the steering lag; players keep normal handling.
     const REAL rudder = assisted ? FrBoatAssistRudder(player) : car->SteerAngle;
-    const REAL yaw = powered ? Real(15000) * (assisted ? FrBoatAssist::Torque : 1) * rudder * dt : ZERO;
+    // Player rudders bite harder, and more so at speed, for sharp, lively turns.
+    REAL forwardSpeed = VecDotVec(&mat->mv[L], &centre->Vel);
+    if (forwardSpeed < 0)
+        forwardSpeed = -forwardSpeed;
+    const REAL speedFrac = car->TopSpeed > 0 ? (forwardSpeed < car->TopSpeed ? forwardSpeed / car->TopSpeed : Real(1)) : ZERO;
+    const REAL playerTorque = Real(1.35) + Real(0.5) * speedFrac;
+    const REAL yaw =
+        powered ? Real(15000) * (assisted ? FrBoatAssist::Torque : playerTorque) * rudder * dt : ZERO;
     VecPlusEqScalarVec(&body->AngImpulse, yaw, &mat->mv[U]);
+    // Whirlpool spin: stronger than full rudder, so the cyclone wins.
+    VecPlusEqScalarVec(&body->AngImpulse, Real(26000) * boatState.whirlYaw * dt, &mat->mv[U]);
+    {
+        const REAL yawDecay = 1 - 4 * dt > 0 ? 1 - 4 * dt : ZERO;
+        boatState.whirlYaw *= yawDecay;
+    }
 
-    // Keep the boat upright
+    // Keep the boat upright. Inside a whirlpool the target leans outwards, so
+    // the hull visibly banks into the funnel wall instead of staying level.
+    FrVector3 downTarget = DownVec;
+    downTarget.v[X] += boatState.whirlTiltX;
+    downTarget.v[Z] += boatState.whirlTiltZ;
+
+    // Hull attitude. Tilting the down axis forwards lifts the bow; tilting it
+    // away from the turn centre leans the hull into the turn.
+    {
+        // Bow lift: the bow rises slightly under throttle, most while pushing
+        // from low speed, and settles back when coasting. Reversing lifts the
+        // stern a little instead. A gentle bob rides on top while under way.
+        const REAL throttle = powered ? car->EngineVolt : ZERO;
+        const REAL liftTarget = throttle > 0 ? throttle * (Real(0.035) + Real(0.04) * (1 - speedFrac) + Real(0.02) * speedFrac)
+                                             : throttle * Real(0.035);
+        boatState.bowLift += (liftTarget - boatState.bowLift) * (dt * 4 < 1 ? dt * 4 : Real(1));
+        boatState.bobPhase += dt * (Real(3.5) + Real(3) * speedFrac);
+        if (boatState.bobPhase > Real(6.2831853))
+            boatState.bobPhase -= Real(6.2831853);
+        const REAL bob = (Real(0.008) + Real(0.014) * speedFrac) * (REAL)sin(boatState.bobPhase);
+
+        // Lean: the centripetal acceleration of the turn (angular velocity
+        // cross velocity), turned into a tilt away from the turn centre, as a
+        // rider leans into a carve.
+        FrVector3 turn;
+        VecCrossVec(&body->AngVel, &centre->Vel, &turn);
+        const REAL leanGain = FLD_Gravity > 0 ? Real(1.2) / FLD_Gravity : ZERO;
+        REAL lx = -turn.v[X] * leanGain, lz = -turn.v[Z] * leanGain;
+        const REAL leanLen = (REAL)sqrt(lx * lx + lz * lz);
+        if (leanLen > Real(0.45)) {
+            lx *= Real(0.45) / leanLen;
+            lz *= Real(0.45) / leanLen;
+        }
+        const REAL leanBlend = dt * 6 < 1 ? dt * 6 : Real(1);
+        boatState.leanX += (lx - boatState.leanX) * leanBlend;
+        boatState.leanZ += (lz - boatState.leanZ) * leanBlend;
+
+        // forward direction in the horizontal plane
+        REAL fx = mat->m[LX], fz = mat->m[LZ];
+        const REAL flen = (REAL)sqrt(fx * fx + fz * fz);
+        if (flen > Real(0.01)) {
+            fx /= flen;
+            fz /= flen;
+        }
+        downTarget.v[X] += fx * (boatState.bowLift + bob) + boatState.leanX;
+        downTarget.v[Z] += fz * (boatState.bowLift + bob) + boatState.leanZ;
+    }
+    const REAL tiltDecay = 1 - 3 * dt > 0 ? 1 - 3 * dt : ZERO;
+    boatState.whirlTiltX *= tiltDecay;
+    boatState.whirlTiltZ *= tiltDecay;
+    NormalizeVector(&downTarget);
     FrVector3 rotAxis;
-    VecCrossVec(&mat->mv[U], &DownVec, &rotAxis);
+    VecCrossVec(&mat->mv[U], &downTarget, &rotAxis);
     VecPlusEqScalarVec(&body->AngImpulse, 20000 * dt, &rotAxis);
 }
 

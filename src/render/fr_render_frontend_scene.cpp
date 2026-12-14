@@ -5,6 +5,7 @@
 #include "render/fr_render_frontend_scene.h"
 #include "race/fr_race_split_screen.h"
 #include "render/fr_render_scene_visibility.h"
+#include "render/fr_render_distance.h"
 #include "render/fr_render_depth_sort.h"
 #include <filesystem>
 #include <fstream>
@@ -26,6 +27,7 @@
 #include "system/fr_system_engine.h"
 #include "math/fr_math_geometry.h"
 #include "camera/fr_camera_camera.h"
+#include "camera/fr_camera_photo.h"
 #include "render/fr_render_pipeline.h"
 #include "system/fr_system_graphics_device.h"
 #include "render/fr_render_models.h"
@@ -321,7 +323,31 @@ static void clearModelGeometry() {
     }
     localModels.clear();
 }
+// Long views can contain thousands of tiny static meshes. Keep their base
+// colours and textures in spatial groups, with one depth key per material run.
+struct DistantCell {
+    std::vector<unsigned> cubes;
+    VISIMASK visibility = 0, polygonMasks = 0;
+    FrVector3 centre{};
+    float radius = 0;
+    unsigned geometry = 0;
+    bool active = false, unavailable = false;
+    std::vector<fr::VulkanBatch> solids, overlays;
+};
+struct DistantScene {
+    std::vector<DistantCell> cells;
+    std::vector<int> membership;
+    DWORD fog = 0;
+    float start = 0, scale = 0;
+    void clear() {
+        for (auto& cell : cells)
+            if (cell.geometry) FrDestroyGeometry(cell.geometry);
+        cells.clear();
+        membership.clear();
+    }
+};
 struct FrontendScene::Data {
+    DistantScene distant;
     fr::VisibilityTree visibilityTree;
     std::vector<unsigned> visibleCubes;
     size_t visibilityCount = 0;
@@ -336,6 +362,7 @@ struct FrontendScene::Data {
     std::array<FrTexture*, TPAGE_WORLD_NUM> textures{};
     size_t instances = 0;
     void clearGeometry() {
+        distant.clear();
         visibilityTree.clear();
         visibilityCount = 0;
         for (auto& cubes : viewCubes) {
@@ -1092,6 +1119,11 @@ static void flushSceneTransparency(bool underlaysOnly) {
         }
     }
     transparentGroups.clear();
+    // With no reflective receivers, keep the original descriptors in place.
+    // Effects join them in the final stable sort, including equal-depth ties.
+    if (underlaysOnly && std::none_of(sceneTransparent.begin(), sceneTransparent.end(),
+            [](const TransparentDraw& draw) { return transparentUnderlays[draw.index] != 0; }))
+        return;
     // Sort only eight-byte descriptors. A stable radix order preserves depth
     // ties exactly, including -0/+0, without comparison-sort allocations.
     static std::vector<TransparentDraw> scratch;
@@ -1683,7 +1715,10 @@ extern short AffectFixedLightCount;
 extern LIGHT* AffectFixedLights[];
 // Track instances use all 26 track pages, independently of car/UI texture slots.
 static const std::array<FrTexture*, TPAGE_WORLD_NUM>* instanceTextures = nullptr;
+static bool distantDetails = false;
+long FrDistantDetailsActive() { return distantDetails; }
 void FrontendScene::bindOriginalWorld(void* world) {
+    distantDetails = false;
     FrCollectSceneEffect = nullptr;
     FrInvalidateStaticInstances();
     ++fixedLightsRevision;
@@ -1699,7 +1734,158 @@ void FrontendScene::bindOriginalWorld(void* world) {
     data->originalWorld = static_cast<WORLD*>(world);
     sceneFog = world != nullptr;
 }
+// Static detail is grouped only beyond the near edge of a cell. Any mask
+// that needs per-face resolution falls back to the original cube path.
+static void buildDistantGrid(DistantScene& scene, const WORLD& world) {
+    scene.clear();
+    scene.fog = FrGetFogColor();
+    scene.start = RenderSettings.VertFogStart;
+    scene.scale = RenderSettings.VertFogMul;
+    scene.membership.assign(world.CubeNum, -1);
+    std::map<std::pair<std::array<float, 3>, VISIMASK>, int> grid;
+    for (int i = 0; i < world.CubeNum; ++i) {
+        const auto& c = world.Cube[i];
+        const auto& m = c.Model;
+        if (c.MeshFxFlag || m.AnimPolyNum || m.MirrorPolyNum || !m.PolyNum || c.Radius > 1800)
+            continue;
+        VISIMASK polygonMasks = 0;
+        bool mirror = false;
+        for (int p = 0; p < m.PolyNum; ++p) {
+            if (m.PolyPtr[p].Type & POLY_MIRROR)
+                mirror = true;
+            polygonMasks |= m.PolyPtr[p].VisiMask;
+        }
+        if (mirror)
+            continue;
+        constexpr float size = 2400.f;
+        const std::array<float, 3> key{std::floor(c.CentreX / size), std::floor(c.CentreY / size),
+                                       std::floor(c.CentreZ / size)};
+        auto [it, added] = grid.emplace(std::make_pair(key, c.VisiMask), int(scene.cells.size()));
+        if (added) {
+            auto& cell = scene.cells.emplace_back();
+            for (int k = 0; k < 3; ++k)
+                cell.centre.v[k] = (key[k] + .5f) * size;
+        }
+        auto& cell = scene.cells[it->second];
+        cell.visibility = c.VisiMask;
+        cell.polygonMasks |= polygonMasks;
+        const float dx = c.CentreX - cell.centre.v[X], dy = c.CentreY - cell.centre.v[Y],
+                    dz = c.CentreZ - cell.centre.v[Z];
+        cell.radius = (std::max)(cell.radius, std::sqrt(dx * dx + dy * dy + dz * dz) + c.Radius);
+        cell.cubes.push_back(i);
+        scene.membership[i] = it->second;
+    }
+}
+
+// Bake the original vertex colours once. Nearby geometry keeps per-frame
+// lights, environment highlights and the full per-face transparency order.
+static bool prepareDistantCell(DistantCell& cell, const WORLD& world,
+                               const std::array<FrTexture*, TPAGE_WORLD_NUM>& textures) {
+    std::vector<fr::VulkanVertex> vertices;
+    size_t polygons = 0;
+    for (auto ci : cell.cubes)
+        polygons += world.Cube[ci].Model.PolyNum;
+    vertices.reserve(polygons * 6);
+    for (auto ci : cell.cubes) {
+        auto& m = world.Cube[ci].Model;
+        for (int i = 0; i < m.PolyNum; ++i) {
+            const auto& p = m.PolyPtr[i];
+            Face face{};
+            face.flags = p.Type;
+            face.count = (p.Type & POLY_QUAD) ? 4 : 3;
+            face.texture = p.Tpage >= 0 && p.Tpage < TPAGE_WORLD_NUM ? textures[p.Tpage] : nullptr;
+            const WORLD_VERTEX* points[] = {p.v0, p.v1, p.v2, p.v3};
+            const long colors[] = {p.rgb0, p.rgb1, p.rgb2, p.rgb3};
+            const bool blend = (p.Type & POLY_SEMITRANS) != 0;
+            for (int j = 0; j < face.count; ++j) {
+                auto& v = face.v[j];
+                v.p = {{points[j]->x, points[j]->y, points[j]->z}};
+                v.u = (&p.tu0)[2 * j];
+                v.v = (&p.tu0)[2 * j + 1];
+                for (int k = 0; k < 4; ++k)
+                    v.c[k] = float((colors[j] >> (8 * k)) & 255);
+                if (!blend) v.c[3] = 255;
+            }
+            face.first = unsigned(vertices.size());
+            vertices.resize(face.first + (face.count == 4 ? 6 : 3));
+            auto& list = blend ? cell.overlays : cell.solids;
+            fr::VulkanBatch batch{};
+            encodeFace(face, blend, batch, vertices.data() + face.first, false, false, nullptr);
+            if (!list.empty()) {
+                auto& last = list.back();
+                if (last.first + last.count == batch.first && last.texture == batch.texture &&
+                    last.blend == batch.blend && last.cull == batch.cull && last.wrap == batch.wrap) {
+                    last.count += batch.count;
+                    continue;
+                }
+            }
+            list.push_back(batch);
+        }
+    }
+    cell.geometry = FrCreateGeometry(vertices);
+    if (!cell.geometry) {
+        cell.unavailable = true;
+        cell.solids.clear();
+        cell.overlays.clear();
+        return false;
+    }
+    for (auto* list : {&cell.solids, &cell.overlays}) {
+        for (auto& batch : *list) {
+            batch.geometry = cell.geometry;
+            FrPrepareNativeBatch(batch);
+        }
+        FrPrepareNativeBatches(*list);
+    }
+    return true;
+}
+
+static void drawDistantScene(DistantScene& scene, WORLD& world,
+                             const std::array<FrTexture*, TPAGE_WORLD_NUM>& textures) {
+    if (scene.fog != FrGetFogColor() || scene.start != RenderSettings.VertFogStart ||
+        scene.scale != RenderSettings.VertFogMul || scene.membership.size() != size_t(world.CubeNum)) {
+        buildDistantGrid(scene, world);
+    }
+    float transform[20]{};
+    sceneTransform(transform);
+    const auto* camera = FrStoreCamera(transform);
+    const float depth[] = {ViewMatrix.m[RZ], ViewMatrix.m[UZ], ViewMatrix.m[LZ], ViewTrans.v[Z]};
+    int budget = 8;
+    for (auto& cell : scene.cells) {
+        cell.active = false;
+        const float z = transparentDepth(cell.centre, depth);
+        if (((cell.visibility | cell.polygonMasks) & CamVisiMask) ||
+            z - cell.radius < 10500 || z - cell.radius >= RenderSettings.FarClip ||
+            PlaneDist(&CameraPlaneLeft, &cell.centre) >= cell.radius ||
+            PlaneDist(&CameraPlaneRight, &cell.centre) >= cell.radius ||
+            PlaneDist(&CameraPlaneTop, &cell.centre) >= cell.radius ||
+            PlaneDist(&CameraPlaneBottom, &cell.centre) >= cell.radius)
+            continue;
+        if (std::any_of(cell.cubes.begin(), cell.cubes.end(),
+                        [&](unsigned ci) { return world.Cube[ci].MeshFxFlag != 0; }))
+            continue;
+        if (!cell.geometry) {
+            if (!budget || cell.unavailable)
+                continue;
+            --budget;
+            if (!prepareDistantCell(cell, world, textures))
+                continue;
+        }
+        cell.active = true;
+        for (auto batch : cell.solids) {
+            batch.camera = camera;
+            batch.alphaRef = float(AlphaRef) / 255.f;
+            FrSubmitNativeBatch(batch);
+        }
+        for (auto batch : cell.overlays) {
+            batch.camera = camera;
+            sceneTransparent.push_back({z, uint32_t(transparentBatches.size())});
+            transparentBatches.push_back(batch);
+            transparentUnderlays.push_back(false);
+        }
+    }
+}
 void FrontendScene::draw() {
+    distantDetails = false;
     if (!data->originalWorld) {
         if (GameSettings.GameType == GAMETYPE_INTRO)
             applyFileLights();
@@ -1744,6 +1930,8 @@ void FrontendScene::draw() {
             texturesChanged = true;
         }
     }
+    if (texturesChanged || EditMode)
+        data->distant.clear();
     if (texturesChanged) {
         FrInvalidateStaticInstances();
         for (auto& cubes : data->viewCubes)
@@ -1808,7 +1996,16 @@ void FrontendScene::draw() {
                        PlaneDist(&CameraPlaneBottom, &centre) < b.radius;
             },
             data->visibleCubes);
+    // Building an additional spatial cache only pays off for large, long-range views.
+    distantDetails = world.CubeNum >= 2048 && RenderSettings.FarClip > 24000 && FrUseDistantGeometry() &&
+                     !EditMode && !FrPhotoActive() && !streamGeometry && sceneOpacity == 1.f;
+    if (distantDetails)
+        drawDistantScene(data->distant, world, data->textures);
     for (unsigned ci : data->visibleCubes) {
+        if (distantDetails) {
+            const int cell = data->distant.membership[ci];
+            if (cell >= 0 && data->distant.cells[cell].active) continue;
+        }
         auto& cube = world.Cube[ci];
         auto& m = cube.Model;
         if (cube.VisiMask & CamVisiMask) {

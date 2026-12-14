@@ -28,6 +28,27 @@ struct FrBoatState {
     // Oil slick effect: ramps up while the hull is in a slick and back down
     // over a couple of seconds after leaving it.
     REAL oilFactor = 0;
+    // Whirlpool: extra submersion depth while the cyclone drags the boat
+    // under. Refreshed by the whirlpool every frame and decays in the physics.
+    REAL whirlSink = 0;
+    // Whirlpool: horizontal direction the hull heels towards, in world XZ.
+    // The uprighting torque targets the down vector tilted this way, so the
+    // boat visibly banks into the funnel wall instead of staying level.
+    REAL whirlTiltX = 0;
+    REAL whirlTiltZ = 0;
+    // Whirlpool: horizontal impulse queued by the cyclone, applied by the boat
+    // physics after its top speed clamp so the clamp cannot cancel it, and
+    // consumed there.
+    REAL whirlPushX = 0;
+    REAL whirlPushZ = 0;
+    // Whirlpool: yaw spin (-1..1 scale) forced onto the hull; decays in the physics.
+    REAL whirlYaw = 0;
+    // Hull attitude, smoothed: the bow lifts under power (planing), and the
+    // hull leans into turns, as a horizontal tilt of its down axis.
+    REAL bowLift = 0;
+    REAL bobPhase = 0; // phase of the gentle pitch bob while under way
+    REAL leanX = 0;
+    REAL leanZ = 0;
 };
 
 // The state is keyed by the car and lives for the whole session.

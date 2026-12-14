@@ -22,6 +22,8 @@
 #include "render/fr_render_pipeline.h"
 #include "camera/fr_camera_camera.h"
 #include "render/fr_render_visibility.h"
+#include "render/fr_render_objects.h"
+#include "render/fr_render_distance.h"
 
 //
 // Global Function prototypes
@@ -1582,6 +1584,15 @@ void DrawSparks() {
             if (poly.Ysize < 0.0f) {
                 continue;
             }
+
+            // Bound the entire quad even when rotated. Reject it before building
+            // the billboard matrix, clipping triangles or queuing transparent draws.
+            float depth;
+            const float radius = poly.Xsize + poly.Ysize;
+            if (TestSphereToFrustum(&spark->Pos, radius, &depth) == SPHERE_OUT)
+                continue;
+            if (depth > 6500 && radius * 64 < depth && FrDistantDetailsActive())
+                continue;
 
             // set the semi transparency flag
             if (spark->Data->SparkType & SPARK_SEMI) {

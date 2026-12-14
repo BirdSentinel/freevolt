@@ -1,5 +1,6 @@
 #include "system/fr_system_content_errors.h"
 #include "race/fr_race_benchmark.h"
+#include "race/fr_race_boat.h"
 #include "system/fr_system_content.h"
 #include "editor/fr_editor_track_ui.h"
 #include "system/fr_system_startup_settings.h"
@@ -356,8 +357,9 @@ int main(int argc, char** argv) {
             FrTestLevelMetadata();
             return 0;
         }
+        std::set<int> expectedCars;
         if (scripted && std::filesystem::path(argv[2]).filename() == "all-cars.txt") {
-            // Visit the actual installed catalogue rather than a fixed stock-car count.
+            // Match NextValidCarType for the single-player car selection test.
             steps.resize(5);
             int tick = steps.back().end + 1;
             auto append = [&](int frames, const char* action, const char* menu) {
@@ -365,7 +367,8 @@ int main(int argc, char** argv) {
                 tick += frames;
             };
             for (int car = 0; car < NCarTypes; ++car)
-                if (CarInfo[car].Selectable) {
+                if (CarInfo[car].Selectable && !CarInfo[car].Moved && !FrIsBoatCar(car)) {
+                    expectedCars.insert(car);
                     append(240, "A", "Select Vehicle");
                     append(120, "A", "Select Track");
                     append(120, "B", "Select Vehicle");
@@ -669,6 +672,7 @@ int main(int argc, char** argv) {
         };
         float testTimeStep = 1.f / 60;
         bool testRealtime = benchmarkReplay;
+        bool testWindowFocus = false;
         double timerRemainder = 0, wallTimerRemainder = 0;
         std::set<int> testedCars;
         fr_online::configure(argc, argv);
@@ -758,6 +762,15 @@ int main(int argc, char** argv) {
                 if (scripted) {
                     for (const auto& step : steps)
                         if (frame == step.start) {
+                            if (step.button == "FOCUS_IN" || step.button == "FOCUS_OUT") {
+                                // Exercise WM_SETFOCUS/WM_KILLFOCUS on the hidden test window
+                                // without activating another application on the desktop.
+                                testWindowFocus = true;
+                                HWND target = step.button == "FOCUS_IN" ? window : nullptr;
+                                SetFocus(target);
+                                if (GetFocus() != target)
+                                    throw std::runtime_error("Window focus transition failed");
+                            }
                             if (step.button.rfind("TIMESTEP:", 0) == 0) {
                                 testRealtime = false;
                                 testTimeStep = std::stof(step.button.substr(9));
@@ -1336,7 +1349,11 @@ int main(int argc, char** argv) {
             try {
                 FrFlushGraphics();
                 submitTiming.mark(0);
-                renderer.present();
+                // Frontend transitions can replace preview assets immediately after presentation.
+                // Keep Win32 presentation on the window thread outside active races.
+                const bool focused = interactive ? GetForegroundWindow() == window && GetFocus() == window
+                                                 : !testWindowFocus || GetFocus() == window;
+                renderer.present(focused && racing && !loadingFrames && !startup && !FrTrackEditorActive());
                 submitTiming.mark(1);
             } catch (...) {
                 if (!serialFrame)
@@ -1909,11 +1926,7 @@ int main(int argc, char** argv) {
             printf("PASS original %s transition\n", steps.back().button.c_str());
         }
         if (scripted && std::filesystem::path(argv[2]).filename() == "all-cars.txt") {
-            size_t expected = 0;
-            for (int i = 0; i < NCarTypes; ++i)
-                if (CarInfo[i].Selectable)
-                    ++expected;
-            if (testedCars.size() != expected)
+            if (expectedCars.empty() || testedCars != expectedCars)
                 throw std::runtime_error("Not all currently unlocked cars were loaded");
         }
         printf("PASS frontend: %zu polygons, %zu instances, original camera/menu, %zu SFX, %zu audio frames, "

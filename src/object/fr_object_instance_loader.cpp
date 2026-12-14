@@ -6,6 +6,7 @@
 #include "object/fr_object_instances.h"
 #include "system/fr_system_graphics_device.h"
 #include "render/fr_render_mirrors.h"
+#include "render/fr_render_distance.h"
 void DrawInstances(void) {
     static fr::CpuProfile<3> timing("instances", {"visibility", "lighting", "draw"});
     timing.begin();
@@ -91,6 +92,9 @@ void DrawInstances(void) {
 
         visflag = TestSphereToFrustum(&inst->WorldPos, model->Radius, &z);
         if (visflag == SPHERE_OUT)
+            continue;
+        if (z > 16000 && model->Radius * 64 < z && FrDistantDetailsActive() &&
+            !inst->Priority && !(inst->Flag & INSTANCE_HIDE) && !inst->MirrorFlag)
             continue;
         if (visflag == SPHERE_IN)
             flag |= MODEL_DONOTCLIP;

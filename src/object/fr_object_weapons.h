@@ -230,6 +230,26 @@ typedef struct {
     FrVector3 LastPos;
 } OILSLICK_DROPPER_OBJ;
 
+// Whirlpool: an underwater cyclone spinning on the water surface in boat
+// races. It is a sabotage weapon: boats near it are yanked around, heeled over
+// and spun, the harder the closer they get to the centre; a boat that runs
+// over the core is swallowed at once, at any speed, dragged under and repositioned.
+// A boat running a battery turbo skims straight over it untouched.
+#define WHIRLPOOL_PULL_RADIUS 520.0f
+#define WHIRLPOOL_CORE_RADIUS 140.0f
+#define WHIRLPOOL_COLLAPSE_TIME 2.0f // the funnel contracts to nothing over this at the end
+#define WHIRLPOOL_LIFETIME 25.0f
+#define WHIRLPOOL_SINK_TIME 1.4f    // caught boats are reset after this at the latest
+#define WHIRLPOOL_SINK_DEPTH 500.0f
+
+typedef struct {
+    REAL Age;
+    REAL Strength;                    // 0..1 grow-in / fade-out factor
+    REAL SurfaceY;                    // Y of the water surface at the centre
+    REAL TrapTime[MAX_NUM_PLAYERS];   // time spent inside the core, per player slot
+    REAL SinkTime[MAX_NUM_PLAYERS];   // time spent being dragged under, per player slot
+} WHIRLPOOL_OBJ;
+
 typedef struct {
     REAL Age, Radius;
 } CHROMEBALL_OBJ;
@@ -309,6 +329,7 @@ extern long InitWaterBomb(OBJECT* obj, FrObjectInitArg* flags);
 extern long InitElectroPulse(OBJECT* obj, FrObjectInitArg* flags);
 extern long InitOilSlick(OBJECT* obj, FrObjectInitArg* flags);
 extern long InitOilSlickDropper(OBJECT* obj, FrObjectInitArg* flags);
+extern long InitWhirlpool(OBJECT* obj, FrObjectInitArg* flags);
 extern long InitChromeBall(OBJECT* obj, FrObjectInitArg* flags);
 extern long InitClone(OBJECT* obj, FrObjectInitArg* flags);
 extern long InitTurbo(OBJECT* obj, FrObjectInitArg* flags);
@@ -325,9 +346,12 @@ extern void WaterBombHandler(OBJECT* obj);
 extern void ElectroPulseHandler(OBJECT* obj);
 extern void OilSlickHandler(OBJECT* obj);
 extern void OilSlickDropperHandler(OBJECT* obj);
+extern void WhirlpoolHandler(OBJECT* obj);
+extern void FrDrawWhirlpools(void);
 extern void ChromeBallHandler(OBJECT* obj);
 extern void CloneHandler(OBJECT* obj);
 extern void Turbo2Handler(OBJECT* obj);
+extern void FrDrawFloatingOilSlicks();
 extern void SpringHandler(OBJECT* obj);
 extern void ElectroZappedHandler(OBJECT* obj);
 extern void BombGlowHandler(OBJECT* obj);

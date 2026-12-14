@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cstring>
 #include <stdexcept>
+#include <system_error>
 #include <string>
 #include <cstdlib>
 #include <cstdio>
@@ -165,6 +166,77 @@ struct VulkanRenderer::Impl {
     VkPhysicalDeviceMemoryProperties memory{};
     VkDevice device = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
+    // At most one present can overlap CPU preparation of the next frame.
+    // Only the main thread acquires images, submits work and rebuilds the swapchain.
+    std::unique_ptr<FrameWorker> presenter;
+    HANDLE presentDone = nullptr;
+    bool presenting = false, presenterUnavailable = false;
+    uint32_t presentIndex = 0;
+    VkResult presentResult = VK_SUCCESS;
+
+    VkResult presentImage(uint32_t index) {
+        VkPresentInfoKHR info{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+        info.waitSemaphoreCount = 1;
+        info.pWaitSemaphores = &presentSemaphores[index];
+        info.swapchainCount = 1;
+        info.pSwapchains = &swapchain;
+        info.pImageIndices = &index;
+        return vkQueuePresentKHR(queue, &info);
+    }
+
+    void finishPresent(bool shuttingDown = false) {
+        if (!presenting)
+            return;
+        // Win32 WSI may synchronously send messages to the window owner.
+        // Dispatch sent messages without consuming queued game input.
+        // Include messages already noticed by the game event pump.
+        while (MsgWaitForMultipleObjectsEx(1, &presentDone, INFINITE, QS_SENDMESSAGE, MWMO_INPUTAVAILABLE) ==
+               WAIT_OBJECT_0 + 1) {
+            MSG msg;
+            PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        }
+        presenting = false;
+        if (shuttingDown)
+            return; // The worker destructor joins without propagating errors.
+        presenter->finish();
+        if (presentResult == VK_ERROR_OUT_OF_DATE_KHR || presentResult == VK_SUBOPTIMAL_KHR)
+            presentModeDirty = true;
+        else
+            check(presentResult, "present");
+    }
+
+    bool startPresent(uint32_t index) {
+        static const bool serial = std::getenv("FREEVOLT_SERIAL_PRESENT") != nullptr;
+        if (vsync || serial || presenterUnavailable)
+            return false;
+        if (!presenter) {
+            presenterUnavailable = true;
+            presentDone = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            if (!presentDone)
+                return false;
+            try {
+                presenter = std::make_unique<FrameWorker>([this] {
+                    // Always wake the window thread, including on profiling errors.
+                    struct Signal {
+                        HANDLE done;
+                        ~Signal() { SetEvent(done); }
+                    } signal{presentDone};
+                    static thread_local CpuProfile<1> timing("presentWorker", {"driver"});
+                    timing.begin();
+                    presentResult = presentImage(presentIndex);
+                    timing.mark(0);
+                    timing.end();
+                });
+            } catch (const std::system_error&) {
+                return false;
+            }
+            presenterUnavailable = false;
+        }
+        presentIndex = index;
+        presenting = true;
+        presenter->start();
+        return true;
+    }
     uint32_t family = 0, width = 0, height = 0;
     float logicalWidth = 0, logicalHeight = 0;
     VkCommandPool pool = VK_NULL_HANDLE;
@@ -579,6 +651,7 @@ struct VulkanRenderer::Impl {
         const bool filters = requestedTrilinear != trilinear || requestedAnisotropy != anisotropy;
         if (!targets && !filters)
             return;
+        finishPresent();
         check(vkDeviceWaitIdle(device), "graphics settings wait");
         if (targets) {
             exchangeFrames();
@@ -852,6 +925,7 @@ struct VulkanRenderer::Impl {
     }
     void wait() {
         if (pending) {
+            finishPresent();
             check(vkWaitForFences(device, 1, &frameFence, VK_TRUE, UINT64_MAX), "frame fence");
             pending = false;
         }
@@ -867,6 +941,7 @@ struct VulkanRenderer::Impl {
         check(vkBeginCommandBuffer(cmd, &b), "begin commands");
     }
     void submit() {
+        finishPresent();
         check(vkEndCommandBuffer(cmd), "end commands");
         VkSubmitInfo s{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         s.commandBufferCount = 1;
@@ -895,6 +970,10 @@ struct VulkanRenderer::Impl {
         }
     }
     ~Impl() {
+        finishPresent(true);
+        presenter.reset();
+        if (presentDone)
+            CloseHandle(presentDone);
         if (device) {
             vkDeviceWaitIdle(device);
             exchangeFrames();
@@ -1051,6 +1130,7 @@ void VulkanRenderer::resize(uint32_t width, uint32_t height) {
     auto& v = *p;
     if (!width || !height || (width == v.width && height == v.height))
         return;
+    v.finishPresent();
     check(v.vkDeviceWaitIdle(v.device), "resize render target");
     v.exchangeFrames();
     v.destroyTargets();
@@ -1402,6 +1482,7 @@ uint32_t VulkanRenderer::createTexture(uint32_t width, uint32_t height, const ui
         mw = nw;
         mh = nh;
     }
+    v.finishPresent();
     auto stage = v.buffer(upload.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
     v.upload(stage, upload.data(), upload.size());
     Impl::Texture tex{};
@@ -1712,8 +1793,8 @@ void VulkanRenderer::releaseRetiredGeometry() {
 void VulkanRenderer::render(const std::vector<VulkanVertex>& inputVertices,
                             const std::vector<VulkanBatch>& submitted) {
     if (gl) return gl->render(inputVertices, submitted);
-    static CpuProfile<6> timing("render",
-                                {"validation", "fences", "metadata", "upload", "transfer", "commands"});
+    static CpuProfile<7> timing("render",
+                                {"validation", "fences", "metadata", "upload", "transfer", "commands", "presentJoin"});
     timing.begin();
     auto& v = *p;
     if (!v.device)
@@ -1773,6 +1854,11 @@ void VulkanRenderer::render(const std::vector<VulkanVertex>& inputVertices,
         first = last;
     }
     timing.mark(0);
+    // A Win32 present can send synchronous messages while holding driver locks.
+    // Keep CPU scene preparation parallel, but service those messages before
+    // entering the driver again, including before the first fence status query.
+    v.finishPresent();
+    timing.mark(6);
     v.applyGraphicsSettings();
     if (v.advanceFrame) {
         if (v.vkGetFenceStatus(v.device, v.frameFence) == VK_SUCCESS)
@@ -1790,6 +1876,7 @@ void VulkanRenderer::render(const std::vector<VulkanVertex>& inputVertices,
         v.other.retired.clear();
     }
     if (v.bindless && v.textures.size() * 2 > v.textureCapacity) {
+        v.finishPresent();
         check(v.vkDeviceWaitIdle(v.device), "texture table fallback wait");
         v.bindless = false;
         for (auto& pipeline : v.pipelines) {
@@ -2909,6 +2996,7 @@ void VulkanRenderer::render(const std::vector<VulkanVertex>& inputVertices,
 std::vector<uint8_t> VulkanRenderer::readback() {
     if (gl) return gl->readback();
     auto& v = *p;
+    v.finishPresent();
     if (v.recording) {
         v.submit();
         v.recording = false;
@@ -2937,22 +3025,35 @@ std::vector<uint8_t> VulkanRenderer::readback() {
 }
 } // namespace fr
 namespace fr {
-bool VulkanRenderer::present() {
+bool VulkanRenderer::present(bool allowOverlap) {
     if (gl) return gl->present();
-    static CpuProfile<5> timing("presentation", {"surface", "acquire", "commands", "submit", "driver"});
+    static CpuProfile<6> timing("presentation",
+                                {"surface", "acquire", "commands", "submit", "dispatch", "join"});
     timing.begin();
     auto& v = *p;
+    v.finishPresent();
+    timing.mark(5);
     if (!v.surface)
         throw std::runtime_error("No presentation window");
-    RECT client{};
-    GetClientRect(v.window, &client);
-    if (client.right <= 0 || client.bottom <= 0) {
+    auto skipPresentation = [&]() {
+        v.surfaceCapsValid = false;
         if (v.recording) {
-            v.submit();
+            // Preserve uploads recorded with this frame without waiting for queue idle.
+            check(v.vkEndCommandBuffer(v.cmd), "end offscreen frame");
+            VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+            submit.commandBufferCount = 1;
+            submit.pCommandBuffers = &v.cmd;
+            check(v.vkResetFences(v.device, 1, &v.frameFence), "reset offscreen fence");
+            check(v.vkQueueSubmit(v.queue, 1, &submit, v.frameFence), "submit offscreen frame");
+            v.pending = v.advanceFrame = true;
             v.recording = false;
         }
         return false;
-    }
+    };
+    RECT client{};
+    GetClientRect(v.window, &client);
+    if (client.right <= 0 || client.bottom <= 0 || IsIconic(v.window))
+        return skipPresentation();
     const VkExtent2D clientSize{uint32_t(client.right), uint32_t(client.bottom)};
     if (!v.surfaceCapsValid || clientSize.width != v.clientExtent.width ||
         clientSize.height != v.clientExtent.height || v.presentModeDirty) {
@@ -2970,7 +3071,7 @@ bool VulkanRenderer::present() {
             std::clamp(uint32_t(client.bottom), caps.minImageExtent.height, caps.maxImageExtent.height);
     }
     if (!extent.width || !extent.height)
-        return false;
+        return skipPresentation();
     auto recreate = [&]() {
         check(v.vkDeviceWaitIdle(v.device), "resize wait");
         check(v.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(v.gpu, v.surface, &caps),
@@ -3062,16 +3163,16 @@ bool VulkanRenderer::present() {
     }
     uint32_t index = 0;
     timing.mark(0);
+    // Let SDL pump activation and restore messages even if the compositor
+    // temporarily stops returning images. No semaphore is signaled on timeout.
+    constexpr uint64_t acquireTimeoutNs = 50'000'000;
     VkResult result =
-        v.vkAcquireNextImageKHR(v.device, v.swapchain, UINT64_MAX, v.acquired, VK_NULL_HANDLE, &index);
+        v.vkAcquireNextImageKHR(v.device, v.swapchain, acquireTimeoutNs, v.acquired, VK_NULL_HANDLE, &index);
     timing.mark(1);
-    if (result == VK_ERROR_OUT_OF_DATE_KHR) {
-        if (v.recording) {
-            v.submit();
-            v.recording = false;
-        }
-        recreate();
-        return false;
+    if (result == VK_TIMEOUT || result == VK_NOT_READY || result == VK_ERROR_OUT_OF_DATE_KHR) {
+        if (result == VK_ERROR_OUT_OF_DATE_KHR)
+            v.presentModeDirty = true;
+        return skipPresentation();
     }
     if (result != VK_SUBOPTIMAL_KHR)
         check(result, "acquire swapchain image");
@@ -3115,13 +3216,7 @@ bool VulkanRenderer::present() {
     v.pending = true;
     v.advanceFrame = true;
     timing.mark(3);
-    VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-    present.waitSemaphoreCount = 1;
-    present.pWaitSemaphores = &v.presentSemaphores[index];
-    present.swapchainCount = 1;
-    present.pSwapchains = &v.swapchain;
-    present.pImageIndices = &index;
-    result = v.vkQueuePresentKHR(v.queue, &present);
+    result = (allowOverlap && v.startPresent(index)) ? VK_SUCCESS : v.presentImage(index);
     timing.mark(4);
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
         recreate();

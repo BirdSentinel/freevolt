@@ -23,6 +23,7 @@
 #include "sound/fr_sound_audio.h"
 #include "system/fr_system_engine_headers.h"
 #include "race/fr_race_boat_runtime.h"
+#include "object/fr_object_weapons.h"
 #include "ui/fr_ui_text.h"
 #include "render/fr_render_hud.h"
 #include "race/fr_race_loop.h"
@@ -588,12 +589,13 @@ void FrDrawRace() {
     effectsTiming.mark(0);
     DrawSparks();
     effectsTiming.mark(1);
-    DrawTrails(); FrDrawBoatWakes();
+    DrawTrails();
     DrawDrum();
     if (GameSettings.GameType == GAMETYPE_PRACTICE && !FrPhotoActive())
         DrawPracticeStars();
     effectsTiming.mark(2);
-    FrFlushSceneTransparency();
+    FrFlushSceneTransparency(); FrDrawFloatingOilSlicks();
+    FrDrawBoatWakes(); FrDrawWhirlpools();
     effectsTiming.mark(3);
     if (raceScene && !FrPhotoActive())
         FrDrawWeaponCamera(*raceScene);
@@ -696,9 +698,10 @@ void FrDrawBackdropRace() {
     DrawAllCarShadows();
     DrawSemiList();
     DrawSparks();
-    DrawTrails(); FrDrawBoatWakes();
+    DrawTrails();
     DrawDrum();
-    FrFlushSceneTransparency();
+    FrFlushSceneTransparency(); FrDrawFloatingOilSlicks();
+    FrDrawBoatWakes(); FrDrawWhirlpools();
 }
 
 long GLP_TriggerGapCamera = FALSE;
@@ -806,8 +809,9 @@ void FrSplitDrawViews() {
         timing.mark(3);
         FrDrawRouteGuide();
         Draw3dPolyList(); DrawSkidMarks(); DrawAllCarShadows(); DrawSemiList();
-        DrawSparks(); DrawTrails(); FrDrawBoatWakes(); DrawDrum();
-        FrFlushSceneTransparency();
+        DrawSparks(); DrawTrails(); DrawDrum();
+        FrFlushSceneTransparency(); FrDrawFloatingOilSlicks();
+        FrDrawBoatWakes(); FrDrawWhirlpools();
         timing.mark(4);
         FrSetUiRendering(1);
         TimeStep = GameSettings.Paws ? 0 : savedStep;

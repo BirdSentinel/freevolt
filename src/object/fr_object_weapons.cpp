@@ -35,6 +35,7 @@ extern void FrSetModelDeformation(const FrVector3*, float, float, float, float);
 #include "render/fr_render_lighting.h"
 #include "object/fr_object_pickups.h"
 #include "race/fr_race_boat.h"
+#include "race/fr_race_boat_runtime.h"
 #include "ui/fr_ui_title_screen.h"
 
 #include "sound/fr_sound_effect_engine.h"
@@ -789,6 +790,9 @@ long InitOilSlick(OBJECT* obj, FrObjectInitArg* flags) {
     oil->Floating = FALSE;
     if (FrBoatRacingActive()) {
         const FrVector3& p = obj->body.Centre.Pos;
+        // Overlapping waterboxes exist on some levels (boat_beach has a stray
+        // deeper box loaded first), so use the highest surface (smallest Y,
+        // Y is down), which is the one boats float on.
         for (OBJECT* water = NextObjectOfType(OBJ_ObjectHead, OBJECT_TYPE_WATERBOX); water;
              water = NextObjectOfType(water->next, OBJECT_TYPE_WATERBOX)) {
             auto* box = static_cast<WATERBOX_OBJ*>(water->Data);
@@ -796,12 +800,14 @@ long InitOilSlick(OBJECT* obj, FrObjectInitArg* flags) {
                 continue;
             if (p.v[X] >= box->Box.Xmin && p.v[X] <= box->Box.Xmax && p.v[Z] >= box->Box.Zmin &&
                 p.v[Z] <= box->Box.Zmax && box->Box.Ymin < oil->LandHeight) {
+                // LandHeight drops to each match, so a later box only wins
+                // when its surface is higher still
                 oil->Floating = TRUE;
                 oil->LandHeight = box->Box.Ymin;
-                oil->MaxSize *= 2.25f;
-                break;
             }
         }
+        if (oil->Floating)
+            oil->MaxSize *= 2.25f;
     }
 
     // No collision
@@ -2754,6 +2760,227 @@ void OilSlickDropperHandler(OBJECT* obj) {
     }
 }
 
+/////////////////
+// init weapon //
+/////////////////
+
+long InitWhirlpool(OBJECT* obj, FrObjectInitArg* flags) {
+    WHIRLPOOL_OBJ* pool = (WHIRLPOOL_OBJ*)obj->Data;
+
+    // setup handlers. The funnel itself is drawn in the wake pass by
+    // FrDrawWhirlpools, so the object needs no model renderer of its own.
+
+    obj->aihandler = (AI_HANDLER)WhirlpoolHandler;
+    obj->flag.Draw = FALSE;
+
+    // remember owner player
+
+    obj->player = (FrPlayer*)flags[0];
+
+    // setup
+
+    pool->Age = 0.0f;
+    pool->Strength = 0.0f;
+    for (long i = 0; i < MAX_NUM_PLAYERS; i++)
+        pool->TrapTime[i] = pool->SinkTime[i] = 0.0f;
+
+    // the cyclone forms behind the boat
+
+    VecPlusScalarVec(&obj->player->car.Body->Centre.Pos,
+                     obj->player->car.Body->CollSkin.TightBBox.ZMin - 200.0f,
+                     &obj->player->car.Body->Centre.WMatrix.mv[L], &obj->body.Centre.Pos);
+
+    // it only lives on open water: find the water surface below the drop point
+
+    const FrVector3& p = obj->body.Centre.Pos;
+    pool->SurfaceY = 0.0f;
+    long onWater = FALSE;
+    // Overlapping waterboxes exist on some levels (boat_beach has a stray
+    // deeper box loaded first), so use the highest surface (smallest Y, Y is
+    // down), which is the one boats float on.
+    for (OBJECT* water = NextObjectOfType(OBJ_ObjectHead, OBJECT_TYPE_WATERBOX); water;
+         water = NextObjectOfType(water->next, OBJECT_TYPE_WATERBOX)) {
+        auto* box = static_cast<WATERBOX_OBJ*>(water->Data);
+        if (!box || !water->aihandler)
+            continue;
+        if (p.v[X] >= box->Box.Xmin && p.v[X] <= box->Box.Xmax && p.v[Z] >= box->Box.Zmin &&
+            p.v[Z] <= box->Box.Zmax && p.v[Y] > box->Box.Ymin - 256.0f && p.v[Y] < box->Box.Ymax) {
+            if (!onWater || box->Box.Ymin < pool->SurfaceY)
+                pool->SurfaceY = box->Box.Ymin;
+            onWater = TRUE;
+        }
+    }
+    if (!onWater)
+        return FALSE;
+
+    obj->body.Centre.Pos.v[Y] = pool->SurfaceY;
+
+    // sfx
+
+#ifdef OLD_AUDIO
+    PlaySfx3D(SFX_OILDROP, SFX_MAX_VOL, 22050, &obj->body.Centre.Pos, 2);
+#else
+    g_SoundEngine.Play3DSound(EFFECT_OilDrop, FALSE, obj);
+#endif
+
+    // No collision
+
+    obj->CollType = COLL_TYPE_NONE;
+    obj->body.CollSkin.AllowObjColls = FALSE;
+    obj->body.CollSkin.AllowWorldColls = FALSE;
+
+    return TRUE;
+}
+
+////////////////////
+// weapon handler //
+////////////////////
+
+// True while the player has a battery turbo running: the turbo object lives
+// exactly as long as the boost.
+static long WhirlpoolTurboActive(const FrPlayer* player) {
+    for (OBJECT* turbo = NextObjectOfType(OBJ_ObjectHead, OBJECT_TYPE_TURBO); turbo;
+         turbo = NextObjectOfType(turbo->next, OBJECT_TYPE_TURBO)) {
+        if (turbo->player == player && turbo->aihandler)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+void WhirlpoolHandler(OBJECT* obj) {
+    WHIRLPOOL_OBJ* pool = (WHIRLPOOL_OBJ*)obj->Data;
+
+    // age: grow in fast, fade out at the end of the lifetime
+
+    pool->Age += TimeStep;
+    if (pool->Age > WHIRLPOOL_LIFETIME) {
+        OBJ_FreeObject(obj);
+        return;
+    }
+    REAL grow = pool->Age / 0.8f;
+    if (grow > 1)
+        grow = 1;
+    REAL fade = (WHIRLPOOL_LIFETIME - pool->Age) / WHIRLPOOL_COLLAPSE_TIME;
+    if (fade > 1)
+        fade = 1;
+    pool->Strength = grow < fade ? grow : fade;
+    if (pool->Strength < 0)
+        pool->Strength = 0;
+    const REAL strength = pool->Strength;
+    if (strength < 0.3f)
+        return;
+
+    // throw every boat on the water around
+
+    const REAL age = pool->Age;
+    for (FrPlayer* player = PLR_PlayerHead; player; player = player->next) {
+        if (player->type == PLAYER_NONE || player->type == PLAYER_GHOST)
+            continue;
+        FrCar* car = &player->car;
+        if (!car->Body || !FrIsBoatCar(car->CarType))
+            continue;
+        const long slot = player->Slot;
+        if (slot < 0 || slot >= MAX_NUM_PLAYERS)
+            continue;
+        FrBoatState& boatState = FrBoatStateFor(car);
+        PARTICLE* centre = &car->Body->Centre;
+        if (!car->InWater || !centre->InvMass) {
+            // the physics only consumes the shove in the water
+            boatState.whirlPushX = boatState.whirlPushZ = 0;
+            continue;
+        }
+
+        const REAL dx = obj->body.Centre.Pos.v[X] - centre->Pos.v[X];
+        const REAL dz = obj->body.Centre.Pos.v[Z] - centre->Pos.v[Z];
+        const REAL dist = (REAL)sqrt(dx * dx + dz * dz);
+        const long caught = pool->SinkTime[slot] > 0;
+
+        // a battery turbo skims straight over the cyclone, even out of its grip
+        if (car->RepositionTimer || (!caught && dist > WHIRLPOOL_PULL_RADIUS) || WhirlpoolTurboActive(player)) {
+            pool->TrapTime[slot] = 0;
+            pool->SinkTime[slot] = 0;
+            continue;
+        }
+
+        REAL nx = 0, nz = 0;
+        if (dist > 1) {
+            nx = dx / dist;
+            nz = dz / dist;
+        }
+        const REAL invMassStep = TimeStep / centre->InvMass;
+
+        // Did the hull cross the core this frame? Swept test over the frame's
+        // XZ movement, so a boat at any speed cannot skip over the centre.
+        long hitCore = dist < WHIRLPOOL_CORE_RADIUS;
+        if (!hitCore) {
+            const REAL mx = centre->Vel.v[X] * TimeStep;
+            const REAL mz = centre->Vel.v[Z] * TimeStep;
+            const REAL len2 = mx * mx + mz * mz;
+            if (len2 > 1) {
+                // relative to the centre: last position is -(dx, dz) - m
+                REAL t = (-(dx + mx) * -mx + -(dz + mz) * -mz) / len2;
+                t = t < 0 ? 0 : (t > 1 ? 1 : t);
+                const REAL cx = -(dx + mx) + mx * t;
+                const REAL cz = -(dz + mz) + mz * t;
+                hitCore = cx * cx + cz * cz < WHIRLPOOL_CORE_RADIUS * WHIRLPOOL_CORE_RADIUS;
+            }
+        }
+
+        // Swallowed: crossing the core grabs the boat instantly, whatever its
+        // speed. The cyclone holds it at the centre, kills its speed, spins it
+        // and drags it under, then resets it.
+        if (caught || hitCore) {
+            pool->SinkTime[slot] += TimeStep;
+            const REAL hold = Real(8);
+            boatState.whirlPushX += (dx * hold - centre->Vel.v[X] * Real(6)) * invMassStep;
+            boatState.whirlPushZ += (dz * hold - centre->Vel.v[Z] * Real(6)) * invMassStep;
+            boatState.whirlYaw = Real(1.6);
+            boatState.whirlSink = WHIRLPOOL_SINK_DEPTH;
+            const REAL wobble = Real(0.5) * (REAL)sin(age * 9 + slot);
+            boatState.whirlTiltX = -nx * Real(1.2) + nz * wobble;
+            boatState.whirlTiltZ = -nz * Real(1.2) - nx * wobble;
+            const long fullyUnder = centre->Pos.v[Y] > pool->SurfaceY + 140.0f;
+            if (fullyUnder || pool->SinkTime[slot] > WHIRLPOOL_SINK_TIME) {
+                pool->TrapTime[slot] = 0;
+                pool->SinkTime[slot] = 0;
+                StartCarReposition(player);
+            }
+            continue;
+        }
+        // Rim: the closer to the centre, the harder the boat is yanked. The
+        // pow keeps it nasty even out at the edge. The swirl dominates so the
+        // boat is flung round the funnel instead of straight into it, and a
+        // gusting side kick makes the line unpredictable.
+        const REAL closeness = (REAL)pow(1 - dist / WHIRLPOOL_PULL_RADIUS, Real(0.6)) * strength;
+        const REAL gust = (REAL)sin(age * 6.3f + slot * 1.7f) * Real(0.5) + (REAL)sin(age * 2.9f + slot) * Real(0.3);
+        const REAL pull = car->TopSpeed * Real(1.6) * closeness;
+        const REAL swirl = car->TopSpeed * (Real(2.2) + gust) * closeness;
+        boatState.whirlPushX += (nx * pull - nz * swirl) * invMassStep;
+        boatState.whirlPushZ += (nz * pull + nx * swirl) * invMassStep;
+
+        // Spin the hull with the cyclone, with gusts that jerk the bow around.
+        boatState.whirlYaw = closeness * (Real(1.0) + gust);
+
+        // Heel the hull into the funnel wall, wobbling, harder near the centre
+        // and harder still when running with the rotation.
+        REAL align = 0;
+        const REAL speed = (REAL)sqrt(centre->Vel.v[X] * centre->Vel.v[X] + centre->Vel.v[Z] * centre->Vel.v[Z]);
+        if (speed > 1) {
+            // swirl direction is (-nz, nx): the tangential shove above
+            align = (centre->Vel.v[X] * -nz + centre->Vel.v[Z] * nx) / speed;
+            if (align < 0)
+                align = 0;
+        }
+        const REAL tilt = closeness * (Real(1.1) + Real(0.5) * align);
+        const REAL wobble = closeness * Real(0.45) * (REAL)sin(age * 7.5f + slot * 2.3f);
+        boatState.whirlTiltX = -nx * tilt + nz * wobble;
+        boatState.whirlTiltZ = -nz * tilt - nx * wobble;
+
+        // the water already sucks the hull down near the core
+        boatState.whirlSink = (40.0f + 80.0f * align) * closeness * closeness;
+    }
+}
+
 ////////////////////
 // weapon handler //
 ////////////////////
@@ -3579,15 +3806,8 @@ void RenderOilSlick(OBJECT* obj) {
         }
 
         if (oil->Floating) {
-            // Boat Racing: the slick rides the water surface, so it is drawn
-            // flat at its corners instead of projected down onto the terrain.
-            FACING_POLY flat;
-            flat.U = 130.0f / 256.0f;
-            flat.V = 66.0f / 256.0f;
-            flat.Usize = flat.Vsize = 60.0f / 256.0f;
-            flat.Tpage = TPAGE_FX1;
-            flat.RGB = rgb;
-            FrDrawClippedEffectQuad(oil->Pos, &ViewMatrixScaled, &ViewTransScaled, &flat, semi, 0, TRUE);
+            // Boat Racing: drawn after the scene transparency instead, by
+            // FrDrawFloatingOilSlicks, so the water can never cover it.
         } else {
             DrawShadow(&oil->Pos[0], &oil->Pos[1], &oil->Pos[2], &oil->Pos[3], 130.0f / 256.0f,
                        66.0f / 256.0f, 60.0f / 256.0f, 60.0f / 256.0f, rgb, -2.0f, 256.0f, semi,
@@ -3597,6 +3817,161 @@ void RenderOilSlick(OBJECT* obj) {
             oil->Ymax = box.Ymax + 1.0f;
         }
     }
+}
+
+////////////////////////////////
+// render floating oil slicks //
+////////////////////////////////
+
+// Floating (boat race) oil slicks are drawn once the scene transparency has
+// been flushed. Queued as semi-transparent polygons they were depth sorted
+// per triangle together with the water, and every water triangle sorted in
+// front of them was blended over the film, cutting jagged wedges out of it.
+// The water does not write depth, so drawn here the film always lies on top
+// of it, while the depth test still hides it behind boats and the shore.
+// Each slick is a small grid heaving gently with the water, drawn in two
+// batched draws: the film, then an additive rainbow sheen.
+void FrDrawFloatingOilSlicks() {
+    constexpr int kCells = 6;
+    constexpr int kSide = kCells + 1;
+    static VERTEX_TEX1 verts[kSide * kSide];
+    static unsigned char clipped[kSide * kSide];
+    static uint16_t indices[kCells * kCells * 6];
+
+    const auto saved = fr::canvasState();
+    long drawn = FALSE;
+
+    for (OBJECT* obj = NextObjectOfType(OBJ_ObjectHead, OBJECT_TYPE_OILSLICK); obj;
+         obj = NextObjectOfType(obj->next, OBJECT_TYPE_OILSLICK)) {
+        OILSLICK_OBJ* oil = (OILSLICK_OBJ*)obj->Data;
+        if (!oil || !oil->Mode || !oil->Floating)
+            continue;
+
+        // film colour, as the original slick: darkening (subtractive) or alpha
+        const long subtract = BlendSubtract;
+        unsigned film;
+        if (subtract) {
+            long level = 255;
+            if (oil->Age >= 28.0f)
+                FTOL((30.0f - oil->Age) * 127, level);
+            film = unsigned(level) * 0x010101u;
+        } else {
+            long alpha = 0xf0;
+            if (oil->Age >= 28.0f)
+                FTOL((30.0f - oil->Age) * 120, alpha);
+            film = unsigned(alpha) << 24;
+        }
+
+        // sheen strength: grows in as the slick spreads, fades with it
+        REAL sheen = oil->MaxSize > 0 ? oil->Size / oil->MaxSize : 1.0f;
+        if (oil->Age > 28.0f)
+            sheen *= (30.0f - oil->Age) * 0.5f;
+        if (sheen < 0)
+            sheen = 0;
+
+        // Grid over the four corners, heaving with a gentle swell. The water
+        // writes no depth, so the exact height only matters for perspective.
+        int anyVisible = 0;
+        for (int gz = 0; gz < kSide; ++gz) {
+            for (int gx = 0; gx < kSide; ++gx) {
+                // bilinear over the corners: u runs 0->1 (and 3->2), v runs 0->3
+                const REAL u = REAL(gx) / kCells, v = REAL(gz) / kCells;
+                FrVector3 p;
+                for (int axis = X; axis <= Z; axis += Z - X) {
+                    const REAL top = oil->Pos[0].v[axis] + (oil->Pos[1].v[axis] - oil->Pos[0].v[axis]) * u;
+                    const REAL bottom = oil->Pos[3].v[axis] + (oil->Pos[2].v[axis] - oil->Pos[3].v[axis]) * u;
+                    p.v[axis] = top + (bottom - top) * v;
+                }
+                const REAL swell = (REAL)sin(oil->Age * 3.1f + p.v[X] * 0.02f + p.v[Z] * 0.015f);
+                p.v[Y] = oil->LandHeight + 3.0f + 3.0f * swell; // on the rippled water, Y is down
+
+                const int k = gz * kSide + gx;
+                const REAL viewZ = p.v[X] * ViewMatrix.m[RZ] + p.v[Y] * ViewMatrix.m[UZ] +
+                                   p.v[Z] * ViewMatrix.m[LZ] + ViewTrans.v[Z];
+                clipped[k] = viewZ < RenderSettings.NearClip || viewZ >= RenderSettings.FarClip;
+                anyVisible |= !clipped[k];
+                VERTEX_TEX1& out = verts[k];
+                RotTransPersVector(&ViewMatrixScaled, &ViewTransScaled, &p, (REAL*)&out);
+                out.tu = (130.0f + 60.0f * u) / 256.0f;
+                out.tv = (66.0f + 60.0f * v) / 256.0f;
+                out.specular = 0xff000000;
+            }
+        }
+        if (!anyVisible)
+            continue;
+
+        // triangles with a vertex outside the near/far planes are dropped
+        unsigned count = 0;
+        for (int gz = 0; gz < kCells; ++gz) {
+            for (int gx = 0; gx < kCells; ++gx) {
+                const uint16_t a = uint16_t(gz * kSide + gx), b = uint16_t(a + 1);
+                const uint16_t d = uint16_t(a + kSide), c = uint16_t(d + 1);
+                if (!clipped[a] && !clipped[b] && !clipped[c]) {
+                    indices[count++] = a;
+                    indices[count++] = b;
+                    indices[count++] = c;
+                }
+                if (!clipped[a] && !clipped[c] && !clipped[d]) {
+                    indices[count++] = a;
+                    indices[count++] = c;
+                    indices[count++] = d;
+                }
+            }
+        }
+        if (!count)
+            continue;
+
+        // Explicit render state, restored afterwards: no alpha test (the
+        // slick texture has no meaningful alpha in subtractive mode), depth
+        // test on, depth write off.
+        auto& state = fr::canvasState();
+        state.texture = TexInfo[TPAGE_FX1].Texture;
+        state.blend = true;
+        state.depthTest = true;
+        state.depthWrite = false;
+        state.fog = false;
+        state.alphaTest = false;
+        state.wrap = false;
+
+        // film
+        for (int k = 0; k < kSide * kSide; ++k)
+            verts[k].color = film;
+        if (subtract) {
+            state.source = fr::Zero;
+            state.destination = fr::InverseSourceColor;
+            state.alphaModulate = false;
+        } else {
+            state.source = fr::SourceAlpha;
+            state.destination = fr::InverseSourceAlpha;
+            state.alphaModulate = true;
+        }
+        fr::drawScreen(fr::Primitive::Triangles, verts, count, indices);
+
+        // iridescent sheen: hue bands drifting across the film, weaker at the edge
+        if (sheen > 0.02f) {
+            for (int gz = 0; gz < kSide; ++gz) {
+                for (int gx = 0; gx < kSide; ++gx) {
+                    const int k = gz * kSide + gx;
+                    const REAL cu = REAL(gx) / kCells - 0.5f, cv = REAL(gz) / kCells - 0.5f;
+                    const REAL edge = 1.0f - 2.4f * (cu * cu + cv * cv);
+                    const REAL phase = (REAL)gx * 0.55f + (REAL)gz * 0.4f + oil->Age * 0.7f;
+                    const REAL level = 46.0f * sheen * (edge > 0 ? edge : 0);
+                    const unsigned r = unsigned(level * (0.5f + 0.5f * (REAL)sin(phase)));
+                    const unsigned g = unsigned(level * (0.5f + 0.5f * (REAL)sin(phase + 2.094f)));
+                    const unsigned b = unsigned(level * (0.5f + 0.5f * (REAL)sin(phase + 4.189f)));
+                    verts[k].color = 0xff000000u | (r << 16) | (g << 8) | b;
+                }
+            }
+            state.source = fr::One;
+            state.destination = fr::One;
+            state.alphaModulate = false;
+            fr::drawScreen(fr::Primitive::Triangles, verts, count, indices);
+        }
+        drawn = TRUE;
+    }
+
+    if (drawn)
+        fr::canvasState() = saved;
 }
 
 /////////////////////////

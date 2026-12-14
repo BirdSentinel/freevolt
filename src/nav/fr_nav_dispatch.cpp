@@ -3157,6 +3157,10 @@ void AI_WaterBoxHandler(OBJECT* obj) {
 
 static float WaterBoxSinTable[9];
 
+// Waterbox wave clock. It only runs while the race does: an offline pause
+// freezes the distortion in place instead of letting it keep rippling.
+static unsigned long WaterWaveTime = 0, WaterWaveLastTimer = 0;
+
 void WaterBoxWorldMeshFxChecker(void* data) {
     long i, j, hash;
     CUBE_HEADER** cubelist;
@@ -3170,18 +3174,15 @@ void WaterBoxWorldMeshFxChecker(void* data) {
 
     // create sin offsets
 
-    // The wave clock only runs while the race does: an offline pause freezes
-    // the distortion in place instead of letting it keep rippling.
-    static unsigned long waveTime = 0, lastTimer = 0;
-    if (lastTimer == 0 || TimerCurrent < lastTimer)
-        lastTimer = TimerCurrent;
+    if (WaterWaveLastTimer == 0 || TimerCurrent < WaterWaveLastTimer)
+        WaterWaveLastTimer = TimerCurrent;
     if (!GameSettings.Paws || fr_online::active())
-        waveTime += TimerCurrent - lastTimer;
-    lastTimer = TimerCurrent;
+        WaterWaveTime += TimerCurrent - WaterWaveLastTimer;
+    WaterWaveLastTimer = TimerCurrent;
 
     for (i = 0; i < 9; i++) {
         WaterBoxSinTable[i] =
-            (float)sin(TIME2MS(waveTime) / ((float)i * 10.0f + 200.0f)) * WATERBOX_SINMUL;
+            (float)sin(TIME2MS(WaterWaveTime) / ((float)i * 10.0f + 200.0f)) * WATERBOX_SINMUL;
     }
 
     // loop thru world cubes

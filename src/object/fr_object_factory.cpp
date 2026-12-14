@@ -322,6 +322,8 @@ static OBJECT_INIT_DATA RaceObjInitData[] = {
     0,
     InitFogBox,
     sizeof(FOGBOX_OBJ),
+    InitWhirlpool,
+    sizeof(WHIRLPOOL_OBJ),
 };
 
 // ****** N64 Object init list ******

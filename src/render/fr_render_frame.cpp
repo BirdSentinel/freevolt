@@ -1,4 +1,5 @@
 #include "render/fr_render_frame.h"
+#include "render/fr_render_distance.h"
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
@@ -111,6 +112,10 @@ void FrPrepareNativeBatch(fr::VulkanBatch& batch) {
 }
 bool FrSupportsShaderModelMirrors() {
     return renderer && renderer->backend() == fr::RendererBackend::Vulkan;
+}
+long FrUseDistantGeometry() {
+    static const bool fullDetail = std::getenv("FREEVOLT_FULL_DETAIL") != nullptr;
+    return !fullDetail && renderer && renderer->backend() == fr::RendererBackend::Vulkan;
 }
 void FrPrepareNativeBatches(std::vector<fr::VulkanBatch>& batches) {
     renderer->prepareBatches(batches);

@@ -38,10 +38,12 @@ extern long FramesEver;
 // Pickup weighting tables
 #define PICKUP_WEIGHT_TABLE_NUM 4
 short PickupWeight[][PICKUP_NTYPES] = {
-    {5, 18, 5, 10, 5, 18, 18, 4, 8, 9, 0},       // 1st
-    {10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 0}, // mid
-    {20, 3, 15, 2, 15, 2, 2, 21, 13, 2, 5},      // last
-    {10, 10, 5, 10, 10, 5, 15, 15, 10, 10, 0},   // CPU cars
+    // The whirlpool is injected by the boat racing redistribution only, so it
+    // never appears in car races.
+    {5, 18, 5, 10, 5, 18, 18, 4, 8, 9, 0, 0},       // 1st
+    {10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 0, 0}, // mid
+    {20, 3, 15, 2, 15, 2, 2, 21, 13, 2, 5, 0},      // last
+    {10, 10, 5, 10, 10, 5, 15, 15, 10, 10, 0, 0},   // CPU cars
 };
 
 short PickupWeightPos[MAX_PICKUP_PLAYERS + 1][PICKUP_NTYPES];
@@ -151,27 +153,30 @@ long SelectPickupForRoll(long position, long computer, long roll) {
     }
     long previous = 0, c;
     if (FrBoatRacingActive()) {
-        // Chrome balls make no sense on water: re-spread the roll over the
-        // remaining weapons, keeping their relative weights.
-        long weight[PICKUP_NTYPES - 1], total = 0;
-        for (c = 0; c < PICKUP_NTYPES - 1; ++c) {
+        // Chrome balls make no sense on water and the global pulse is left
+        // out: re-spread the roll over the remaining weapons, keeping their
+        // relative weights, and inject the boat-only whirlpool.
+        long weight[PICKUP_NTYPES], total = 0;
+        for (c = 0; c < PICKUP_NTYPES; ++c) {
             const long cumulative = PickupWeightPos[pos][c];
             weight[c] = cumulative > previous ? cumulative - previous : 0;
             if (cumulative > previous)
                 previous = cumulative;
-            if (c == PICKUP_TYPE_CHROMEBALL)
+            if (c == PICKUP_TYPE_CHROMEBALL || c == PICKUP_TYPE_GLOBAL)
                 weight[c] = 0;
             total += weight[c];
         }
+        weight[PICKUP_TYPE_WHIRLPOOL] = 9;
+        total += weight[PICKUP_TYPE_WHIRLPOOL];
         if (total > 0) {
             const long scaled = long(((__int64)roll * total) >> 15);
             long cumulative = 0;
-            for (c = 0; c < PICKUP_NTYPES - 1; ++c) {
+            for (c = 0; c < PICKUP_NTYPES; ++c) {
                 cumulative += weight[c];
                 if (weight[c] && scaled < cumulative)
                     return c;
             }
-            for (c = PICKUP_NTYPES - 2; c >= 0; --c)
+            for (c = PICKUP_NTYPES - 1; c >= 0; --c)
                 if (weight[c])
                     return c;
         }

@@ -2386,6 +2386,8 @@ void CAI_ProcessWeapons(FrPlayer* playerPointer) {
         case PICKUP_TYPE_CHROMEBALL:
         // Oil slick
         case PICKUP_TYPE_OILSLICK:
+        // Whirlpool
+        case PICKUP_TYPE_WHIRLPOOL:
         // Pickup Clone
         case PICKUP_TYPE_CLONE:
             //          if (pPlayer->CarAI.pCurNode && (pPlayer->CarAI.pCurNode->trackWidth <=

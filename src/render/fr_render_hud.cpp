@@ -273,11 +273,12 @@ static float PickupUV[] = {
     32,  192, // Turbo
     160, 224, // Clone
     96,  192, // Global
+    192, 224, // Whirlpool (placeholder: oil slick art)
 };
 
 static void DrawHudPickup(int pickup, float x, float y, unsigned color) {
-    static const int helpIndex[] = {0, 1, 2, 4, 6, 3, 5, 7, 9, 8, 10};
-    if (pickup < 0 || pickup >= 11)
+    static const int helpIndex[] = {0, 1, 2, 4, 6, 3, 5, 7, 9, 8, 10, 11};
+    if (pickup < 0 || pickup >= 12)
         return;
     // Legacy sprites faded RGB over a black background using additive blending.
     // RGBA artwork must fade coverage instead: dimming RGB leaves an opaque
@@ -932,7 +933,7 @@ void DrawControlPanel(void) {
                 PICKUP_TYPE_SHOCKWAVE, PICKUP_TYPE_FIREWORK, PICKUP_TYPE_FIREWORKPACK,
                 PICKUP_TYPE_PUTTYBOMB, PICKUP_TYPE_WATERBOMB, PICKUP_TYPE_ELECTROPULSE,
                 PICKUP_TYPE_OILSLICK,  PICKUP_TYPE_TURBO,    PICKUP_TYPE_CLONE,
-                PICKUP_TYPE_GLOBAL,
+                PICKUP_TYPE_WHIRLPOOL, PICKUP_TYPE_GLOBAL,
             };
             const long count = sizeof(boatPickups) / sizeof(boatPickups[0]);
             const long dest = NearestInt(PLR_LocalPlayer->PickupCycleDest);

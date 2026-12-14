@@ -4,16 +4,16 @@
 // Padded pickup cells in the restored 1024px atlas, shared by HUD and Instructions.
 inline bool FrDrawFxPickup(FrTexture* texture, int iIndex, float centerX, float centerY,
                    float size, unsigned rgba) {
-    if (!texture || texture->width != 1024 || texture->height != 1024 || iIndex < 0 || iIndex >= 11)
+    if (!texture || texture->width != 1024 || texture->height != 1024 || iIndex < 0 || iIndex >= 12)
         return false;
     struct Bounds { float left, top, right, bottom; };
-    static const Bounds bounds[11] = {
+    static const Bounds bounds[12] = {
         {4, 900, 124, 1020}, {260, 900, 380, 1020},
         {388, 900, 508, 1020}, {900, 900, 1020, 1020},
         {132, 900, 252, 1020}, {772, 900, 892, 1020},
         {516, 900, 636, 1020}, {4, 772, 124, 892},
         {644, 900, 764, 1020}, {132, 772, 252, 892},
-        {388, 772, 508, 892}
+        {388, 772, 508, 892}, {520, 772, 640, 892}
     };
     const auto& b = bounds[iIndex];
     struct Point { float x, y; };

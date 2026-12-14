@@ -8,7 +8,7 @@
 namespace fr::debug {
 inline constexpr const char* pickupNames[] = {
     "shockwave", "firework", "fireworks", "bomb", "waterbomb", "electropulse",
-    "oil", "ball", "turbo", "clone", "global"};
+    "oil", "ball", "turbo", "clone", "global", "whirlpool"};
 
 struct Completion {
     std::wstring prefix, suffix;

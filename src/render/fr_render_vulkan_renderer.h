@@ -99,7 +99,7 @@ class VulkanRenderer {
     void releaseRetiredGeometry(); // Call only after discarding the CPU draw list.
     void setBackgroundColor(uint32_t rgb);
     void render(const std::vector<VulkanVertex>& vertices, const std::vector<VulkanBatch>& batches);
-    bool present(); // False while minimized; no CPU blit or alternate graphics API.
+    bool present(bool allowOverlap = false); // False while minimized.
     std::vector<uint8_t> readback();
     const char* deviceName() const;
     RendererBackend backend() const;
